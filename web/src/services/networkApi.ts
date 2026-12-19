@@ -5,8 +5,10 @@ import type {
   NetworkStatus,
   WeatherConfigResponse,
   WeatherProvider,
+  WifiRequest,
   WifiScanResponse,
 } from '../types/network';
+import { WIFI_LIMIT } from '../types/network';
 import { isPreviewQueryEnabled } from './deviceApi';
 
 let mockNet: NetworkStatus = {
@@ -19,6 +21,10 @@ let mockNet: NetworkStatus = {
   rssi: -54,
   ssid: 'Home-WiFi (模拟)',
   hasPassword: true,
+  savedNetworks: [
+    { ssid: 'Home-WiFi (模拟)', hasPassword: true },
+    { ssid: 'Studio-Guest', hasPassword: false },
+  ],
   ip: '192.168.1.108',
   apSsid: 'WeatherClock-A1B2C3',
   apIp: '192.168.4.1',
@@ -90,17 +96,41 @@ export async function scanWifiNetworks(forceMock: boolean): Promise<WifiScanResp
   return (await res.json()) as WifiScanResponse;
 }
 
-export async function saveWifiCredentials(
-  payload: { ssid: string; password: string; keepExistingPassword: boolean },
-  forceMock: boolean,
-): Promise<NetworkStatus> {
+/**
+ * payload 按 SSID 引用凭据，forceMock 为真时仅模拟密码是否存在，不存储密码原文。
+ * 例如 updateWifi({ action: 'forget', ssid: 'Studio-Guest' }, true)。
+ */
+export async function updateWifi(payload: WifiRequest, forceMock: boolean): Promise<NetworkStatus> {
+  const full = `最多保存 ${WIFI_LIMIT} 个 Wi-Fi，请先删除一个网络`;
   if (forceMock || isPreviewQueryEnabled()) {
+    const savedNetworks = [...(mockNet.savedNetworks ?? [])];
+    const { ssid } = payload;
+    const index = savedNetworks.findIndex((item) => item.ssid === ssid);
+    let selected = ssid;
+    if ('action' in payload) {
+      if (index < 0) throw new Error('该 Wi-Fi 未保存');
+      if (payload.action === 'forget') {
+        savedNetworks.splice(index, 1);
+        selected = mockNet.ssid === ssid ? savedNetworks[0]?.ssid ?? '' : mockNet.ssid;
+      }
+    } else {
+      if (index < 0 && savedNetworks.length >= WIFI_LIMIT) throw new Error(full);
+      const hasPassword = payload.keepExistingPassword
+        ? Boolean(savedNetworks[index]?.hasPassword)
+        : Boolean(payload.password);
+      savedNetworks[index < 0 ? savedNetworks.length : index] = { ssid, hasPassword };
+    }
     mockNet = {
       ...mockNet,
-      configured: true,
-      ssid: payload.ssid,
-      hasPassword: payload.keepExistingPassword ? mockNet.hasPassword : payload.password.length > 0,
-      showingQr: false,
+      savedNetworks,
+      configured: Boolean(selected),
+      connected: Boolean(selected),
+      apActive: !selected,
+      ip: selected ? '192.168.1.108' : '',
+      rssi: selected ? -54 : 0,
+      ssid: selected,
+      hasPassword: Boolean(savedNetworks.find((item) => item.ssid === selected)?.hasPassword),
+      showingQr: !selected,
     };
     return { ...mockNet };
   }
@@ -109,7 +139,11 @@ export async function saveWifiCredentials(
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(`保存 Wi-Fi 失败（HTTP ${res.status}）`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    if (body?.error === 'wifi_limit') throw new Error(full);
+    throw new Error(`Wi-Fi 操作失败（HTTP ${res.status}）`);
+  }
   return (await res.json()) as NetworkStatus;
 }
 

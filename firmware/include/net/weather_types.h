@@ -51,6 +51,18 @@ struct WeatherState {
   bool usedCustomCa = false;
 };
 
+/**
+ * 首次联网允许先显示实况；已有预报时，不能让缺日的响应抹去原有内容。
+ * current 是屏幕快照，next 是本次解析结果，ok 包含网络和解析状态。
+ * 用法：if (canPublishWeather(current, next, ok)) current = next;
+ */
+constexpr bool canPublishWeather(const WeatherState& current, const WeatherState& next, bool ok) {
+  return ok && next.valid && (!current.valid || (
+         (!current.forecast[0].valid || next.forecast[0].valid) &&
+         (!current.forecast[1].valid || next.forecast[1].valid) &&
+         (!current.forecast[2].valid || next.forecast[2].valid)));
+}
+
 const char* weatherProviderToString(WeatherProvider provider);
 bool parseWeatherProvider(const char* text, WeatherProvider& out);
 

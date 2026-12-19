@@ -40,6 +40,8 @@ class WeatherService {
   SemaphoreHandle_t lock_ = nullptr;
   TaskHandle_t task_ = nullptr;
 
+  // 切换城市或天气源时，旧请求可能仍在传输，不能让它覆盖新配置的结果。
+  uint32_t configRevision_ = 0;
   WeatherConfig config_;
   WeatherState state_;
   String customCaPem_;

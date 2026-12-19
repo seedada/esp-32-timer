@@ -19,9 +19,11 @@ class ClockRenderer {
   void renderQrPairingView(const ClockViewModel& vm, const ThemePalette& pal);
   void renderClockCard(const ClockViewModel& vm, const ThemePalette& pal, bool fullCard);
   void renderSecondsOnly(const ClockViewModel& vm, const ThemePalette& pal);
-  void renderWeatherCard(const ClockViewModel& vm, const ThemePalette& pal);
+  void renderWeatherCard(const ClockViewModel& vm, const ThemePalette& pal, bool fullCard);
+  void renderWeatherLine(const char* text, int16_t centerY, int16_t height,
+                         uint16_t color, uint16_t background, bool fullCard);
   void renderIndoorCard(const ClockViewModel& vm, const ThemePalette& pal, bool fullCard);
-  void renderForecastCard(const ClockViewModel& vm, const ThemePalette& pal);
+  void renderForecastCard(const ClockViewModel& vm, const ThemePalette& pal, bool fullCard);
 
   void loadFontExclusive(const uint8_t* fontData);
   void unloadCurrentFont();

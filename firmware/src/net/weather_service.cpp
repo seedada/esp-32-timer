@@ -20,6 +20,18 @@ constexpr uint32_t kMinFreeHeapForTls = 60000UL;
 constexpr uint32_t kMinMaxAllocForTls = 36000UL;
 constexpr time_t kValidEpochThreshold = 1704067200L;
 
+/** 高德温度是数字字符串，缺失或非数字不能按 0℃ 显示。
+ * text 为接口原文，value 仅在有效时写入，例如 parseAmapTemp("-2", out.tempC)。
+ */
+bool parseAmapTemp(const char* text, float& value) {
+  if (!text || !*text) return false;
+  char* end = nullptr;
+  const float parsed = strtof(text, &end);
+  if (end == text || *end || !isfinite(parsed) || parsed < -100 || parsed > 100) return false;
+  value = parsed;
+  return true;
+}
+
 bool currentIsNight() {
   time_t now = time(nullptr);
   if (now < kValidEpochThreshold) return false;
@@ -120,7 +132,8 @@ WeatherConfig WeatherService::config() const {
 
 WeatherState WeatherService::state() const {
   WeatherState copy;
-  if (lock_ && xSemaphoreTake(lock_, pdMS_TO_TICKS(50)) == pdTRUE) {
+  // 互斥区只复制内存，不做网络或 Flash 操作。不能把锁竞争误报成天气失效。
+  if (lock_ && xSemaphoreTake(lock_, portMAX_DELAY) == pdTRUE) {
     copy = state_;
     xSemaphoreGive(lock_);
   }
@@ -151,8 +164,11 @@ bool WeatherService::updateConfig(const WeatherConfig& next, bool keepExistingAm
       strlcpy(merged.amapKey, config_.amapKey, sizeof(merged.amapKey));
     }
     config_ = merged;
-    state_.provider = merged.provider;
-    strlcpy(state_.cityName, merged.cityName, sizeof(state_.cityName));
+    ++configRevision_;
+    if (!state_.valid) {
+      state_.provider = merged.provider;
+      strlcpy(state_.cityName, merged.cityName, sizeof(state_.cityName));
+    }
     // 配置变化后失效高德行政区缓存，保证新城市立即生效
     cachedAmapAdcode_[0] = '\0';
     xSemaphoreGive(lock_);
@@ -234,8 +250,9 @@ void WeatherService::runWorker() {
     }
 
     uint32_t now = millis();
-    bool hasOk = state().valid;
-    uint32_t interval = hasOk ? kRefreshOkIntervalMs : kRefreshFailIntervalMs;
+    // 有上一次有效天气不代表最近一次请求成功，失败后仍需按短周期重试。
+    const auto previous = state();
+    uint32_t interval = previous.valid && !previous.lastError[0] ? kRefreshOkIntervalMs : kRefreshFailIntervalMs;
     if (!refreshRequested_ && lastAttemptMs_ != 0 && (now - lastAttemptMs_) < interval) {
       continue;
     }
@@ -263,12 +280,12 @@ void WeatherService::runWorker() {
 
     WeatherConfig cfgSnap;
     String caSnap;
-    if (lock_ && xSemaphoreTake(lock_, pdMS_TO_TICKS(100)) == pdTRUE) {
-      cfgSnap = config_;
-      caSnap = customCaPem_;
-      state_.loading = true;
-      xSemaphoreGive(lock_);
-    }
+    if (!lock_ || xSemaphoreTake(lock_, portMAX_DELAY) != pdTRUE) continue;
+    const uint32_t revision = configRevision_;
+    cfgSnap = config_;
+    caSnap = customCaPem_;
+    state_.loading = true;
+    xSemaphoreGive(lock_);
 
     WeatherState next;
     next.provider = cfgSnap.provider;
@@ -276,8 +293,11 @@ void WeatherService::runWorker() {
     const char* customCaPtr = caSnap.length() > 0 ? caSnap.c_str() : nullptr;
     bool ok = fetchCurrentProvider(cfgSnap, customCaPtr, next);
 
-    if (lock_ && xSemaphoreTake(lock_, pdMS_TO_TICKS(100)) == pdTRUE) {
-      if (ok) {
+    if (xSemaphoreTake(lock_, portMAX_DELAY) == pdTRUE) {
+      if (revision != configRevision_) {
+        state_.loading = false;
+        refreshRequested_ = true;
+      } else if (canPublishWeather(state_, next, ok)) {
         next.updatedEpoch = static_cast<int64_t>(time(nullptr));
         next.loading = false;
         state_ = next;
@@ -285,7 +305,8 @@ void WeatherService::runWorker() {
         state_.loading = false;
         state_.tlsErrorCode = next.tlsErrorCode;
         state_.usedCustomCa = next.usedCustomCa;
-        strlcpy(state_.lastError, next.lastError, sizeof(state_.lastError));
+        strlcpy(state_.lastError, next.lastError[0] ? next.lastError : "天气数据不完整，保留上次结果",
+                sizeof(state_.lastError));
       }
       xSemaphoreGive(lock_);
     }
@@ -449,7 +470,10 @@ bool WeatherService::fetchAmap(const WeatherConfig& cfg, const char* caPem, Weat
       strlcpy(out.lastError, "高德实况数据为空", sizeof(out.lastError));
       return false;
     }
-    out.tempC = String(live["temperature"] | "0").toFloat();
+    if (!parseAmapTemp(live["temperature"] | "", out.tempC) || !(live["weather"] | "")[0]) {
+      strlcpy(out.lastError, "高德实况缺少温度或天气描述", sizeof(out.lastError));
+      return false;
+    }
     out.hasHumidity = live.containsKey("humidity");
     out.humidityPct = String(live["humidity"] | "0").toFloat();
     const char* desc = live["weather"] | "多云";
@@ -482,11 +506,15 @@ bool WeatherService::fetchAmap(const WeatherConfig& cfg, const char* caPem, Weat
       JsonArray casts = doc["forecasts"][0]["casts"];
       for (int i = 0; i < 3 && i < static_cast<int>(casts.size()); ++i) {
         JsonObject c = casts[i];
+        float low, high;
+        const char* description = c["dayweather"] | "";
+        if (!description[0] || !parseAmapTemp(c["nighttemp"] | "", low) ||
+            !parseAmapTemp(c["daytemp"] | "", high)) continue;
         out.forecast[i].valid = true;
         strlcpy(out.forecast[i].dayLabel, relativeDayLabel(i), sizeof(out.forecast[i].dayLabel));
-        out.forecast[i].icon = mapChineseWeatherToIcon(c["dayweather"] | "", false);
-        out.forecast[i].lowC = static_cast<int16_t>(String(c["nighttemp"] | "0").toInt());
-        out.forecast[i].highC = static_cast<int16_t>(String(c["daytemp"] | "0").toInt());
+        out.forecast[i].icon = mapChineseWeatherToIcon(description, false);
+        out.forecast[i].lowC = static_cast<int16_t>(roundf(low));
+        out.forecast[i].highC = static_cast<int16_t>(roundf(high));
       }
     }
   }

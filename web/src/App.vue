@@ -22,7 +22,7 @@ import {
   loadWeatherConfig,
   saveCustomCaPem,
   saveWeatherConfig,
-  saveWifiCredentials,
+  updateWifi,
   scanWifiNetworks,
   togglePortalQr,
   triggerWeatherRefresh,
@@ -47,6 +47,7 @@ import type {
   NetworkStatus,
   WeatherConfigResponse,
   WeatherProvider,
+  WifiRequest,
   WifiScanItem,
 } from './types/network';
 import type {
@@ -320,14 +321,16 @@ async function handleScanWifi() {
   }
 }
 
-async function handleSaveWifi(payload: { ssid: string; password: string; keepExistingPassword: boolean }) {
+async function applyWifiRequest(payload: WifiRequest) {
   busy.value = true;
   setFeedback('');
   try {
-    networkStatus.value = await saveWifiCredentials(payload, isMock.value);
-    setFeedback('已保存 Wi-Fi 凭据，设备正在尝试连接…');
+    networkStatus.value = await updateWifi(payload, isMock.value);
+    setFeedback('action' in payload && payload.action === 'forget'
+      ? '已删除 Wi-Fi'
+      : '已提交连接请求，请按设备显示的地址访问');
   } catch (err) {
-    setFeedback(err instanceof Error ? err.message : '保存 Wi-Fi 失败', true);
+    setFeedback(err instanceof Error ? err.message : 'Wi-Fi 操作失败', true);
   } finally {
     busy.value = false;
   }
@@ -715,7 +718,7 @@ onUnmounted(() => {
       :feedback-text="feedbackText"
       :feedback-error="feedbackError"
       @scan="handleScanWifi"
-      @save-wifi="handleSaveWifi"
+      @update-wifi="applyWifiRequest"
       @toggle-qr="handleToggleQr"
       @save-weather="handleSaveWeather"
       @refresh="handleRefreshWeather"

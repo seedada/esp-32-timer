@@ -272,7 +272,14 @@ void ClockWebServer::handleUiPreview() {
 
 void ClockWebServer::sendNetworkStatus() {
   net::NetworkStatus s = network_.status();
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<1280> doc;
+  // 列表只暴露连接所需的名称和是否设密；切换时由固件读取对应凭据。
+  JsonArray saved = doc.createNestedArray("savedNetworks");
+  for (size_t i = 0; i < network_.savedCount(); ++i) {
+    JsonObject item = saved.createNestedObject();
+    item["ssid"] = network_.savedSsid(i);
+    item["hasPassword"] = network_.savedHasPassword(i);
+  }
   doc["configured"] = s.configured;
   doc["connected"] = s.connected;
   doc["apActive"] = s.apActive;
@@ -352,9 +359,31 @@ void ClockWebServer::handleSaveWifi() {
     return;
   }
   String ssid = doc["ssid"] | "";
-  String pass = doc["password"] | "";
-  bool keepExisting = doc["keepExistingPassword"] | false;
-  if (!network_.saveCredentials(ssid, pass, keepExisting)) {
+  if (ssid.isEmpty() || ssid.length() > 32 || ssid.length() != strlen(ssid.c_str())) {
+    server_.send(400, "application/json; charset=utf-8", "{\"error\":\"invalid_wifi_credentials\"}");
+    return;
+  }
+  // 旧管理页没有 action，仍按保存处理；显式未知动作不得改写现有密码。
+  const String action = doc.containsKey("action") ? (doc["action"] | "") : "save";
+  bool accepted = false;
+  if (action == "connect") {
+    accepted = network_.connectSaved(ssid);
+  } else if (action == "forget") {
+    accepted = network_.forgetSaved(ssid);
+  } else if (action == "save") {
+    if (network_.savedCount() >= net::WifiProfiles::kCapacity) {
+      bool known = false;
+      for (size_t i = 0; i < network_.savedCount(); ++i) {
+        if (network_.savedSsid(i) == ssid) known = true;
+      }
+      if (!known) {
+        server_.send(400, "application/json; charset=utf-8", "{\"error\":\"wifi_limit\"}");
+        return;
+      }
+    }
+    accepted = network_.saveCredentials(ssid, doc["password"] | "", doc["keepExistingPassword"] | false);
+  }
+  if (!accepted) {
     server_.send(400, "application/json; charset=utf-8", "{\"error\":\"invalid_wifi_credentials\"}");
     return;
   }

@@ -7,6 +7,8 @@ import { computed, ref, watch } from 'vue';
 import { copyTextSafe, normalizeCityQuery, searchCities } from '../../services/citySearch';
 import {
   CITY_PRESETS,
+  WIFI_LIMIT,
+  type WifiRequest,
   type CitySearchResult,
   type NetworkStatus,
   type WeatherConfigResponse,
@@ -26,7 +28,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   scan: [];
-  'save-wifi': [payload: { ssid: string; password: string; keepExistingPassword: boolean }];
+  'update-wifi': [payload: WifiRequest];
   'toggle-qr': [showQr: boolean];
   'save-weather': [
     payload: {
@@ -68,8 +70,8 @@ const QUICK_CITIES = ['北京', '上海', '广州', '深圳', '杭州', '成都'
 
 watch(
   () => props.network?.ssid,
-  (val) => {
-    if (val && !ssidInput.value) ssidInput.value = val;
+  (val, previous) => {
+    if (!ssidInput.value || ssidInput.value === previous) ssidInput.value = val ?? '';
   },
   { immediate: true },
 );
@@ -179,17 +181,29 @@ async function copyHint(text: string, key: string) {
   }, 1800);
 }
 
+// 例如从家庭网络改选访客网络时，不能把刚输入的家庭密码提交给另一个 SSID。
+watch(ssidInput, () => { passwordInput.value = ''; });
+const savedWifi = computed(() => {
+  const net = props.network;
+  const ssid = ssidInput.value.trim();
+  if (net?.savedNetworks) return net.savedNetworks.find((item) => item.ssid === ssid);
+  return net?.ssid === ssid ? net : undefined;
+});
+const wifiFull = computed(() => !savedWifi.value && (props.network?.savedNetworks?.length ?? 0) >= WIFI_LIMIT);
+
+function forgetWifi(ssid: string) {
+  if (!window.confirm(`删除「${ssid}」及其凭据？删除当前网络可能导致网页断开。`)) return;
+  if (ssidInput.value === ssid) ssidInput.value = '';
+  emit('update-wifi', { action: 'forget', ssid });
+}
+
 function submitWifi() {
   const ssid = ssidInput.value.trim();
-  if (!ssid) return;
-  const keepExisting =
-    passwordInput.value.length === 0 &&
-    Boolean(props.network?.hasPassword) &&
-    ssid === props.network?.ssid;
-  emit('save-wifi', {
+  if (!ssid || wifiFull.value) return;
+  emit('update-wifi', {
     ssid,
     password: passwordInput.value,
-    keepExistingPassword: keepExisting,
+    keepExistingPassword: !passwordInput.value && Boolean(savedWifi.value?.hasPassword),
   });
   passwordInput.value = '';
 }
@@ -288,6 +302,19 @@ async function submitWeather() {
         </button>
       </div>
 
+      <div v-if="network?.savedNetworks" class="saved-list">
+        <span class="field-label">已保存 {{ network.savedNetworks.length }}/{{ WIFI_LIMIT }}{{ wifiFull ? ' · 添加前请先删除一个网络' : '' }}</span>
+        <div v-for="item in network.savedNetworks" :key="item.ssid" class="saved-row">
+          <button type="button" class="scan-chip" @click="ssidInput = item.ssid">
+            {{ item.ssid }}{{ item.hasPassword ? ' 🔒' : ' · 开放' }}
+          </button>
+          <span v-if="network.connected && network.ssid === item.ssid" class="badge ok">已连接</span>
+          <button v-else type="button" class="soft-btn" :disabled="busy || scanning"
+            @click="emit('update-wifi', { action: 'connect', ssid: item.ssid })">连接</button>
+          <button type="button" class="soft-btn" :disabled="busy || scanning" @click="forgetWifi(item.ssid)">删除</button>
+        </div>
+      </div>
+
       <div v-if="scanResults.length" class="scan-list">
         <button
           v-for="item in scanResults"
@@ -312,14 +339,14 @@ async function submitWeather() {
             v-model="passwordInput"
             type="password"
             class="text-input"
-            :placeholder="network?.hasPassword ? '已保存（不回传原文）' : '无密码可留空'"
+            :placeholder="savedWifi?.hasPassword ? '已保存（不回传原文）' : '无密码可留空'"
             maxlength="63"
           />
         </label>
       </div>
 
       <div class="right-actions">
-        <button type="button" class="primary-btn" :disabled="busy || !ssidInput.trim()" @click="submitWifi">
+        <button type="button" class="primary-btn" :disabled="busy || scanning || wifiFull || !ssidInput.trim()" @click="submitWifi">
           保存并连接 Wi-Fi
         </button>
       </div>
@@ -568,6 +595,23 @@ async function submitWeather() {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.saved-list,
+.saved-row {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+}
+
+.saved-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.saved-row .scan-chip {
+  justify-self: start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .scan-list {

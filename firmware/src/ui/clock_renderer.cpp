@@ -3,6 +3,7 @@
 #include "ui/ui_fonts.h"
 #include "ui/ui_schedule.h"
 #include "ui/weather_icons.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -23,13 +24,24 @@ void formatUptime(uint32_t seconds, char* buf, size_t len) {
 }
 
 bool forecastEqual(const ForecastItem& a, const ForecastItem& b) {
+  if (!a.valid && !b.valid) return true;
   return a.valid == b.valid && a.icon == b.icon && a.lowC == b.lowC && a.highC == b.highC &&
          strcmp(a.dayLabel, b.dayLabel) == 0;
 }
 
 bool equalWithTolerance(float a, float b, float eps) {
+  if (isnan(a) && isnan(b)) return true;
   float diff = a - b;
   return (diff < 0 ? -diff : diff) < eps;
+}
+
+// 配网页和主页共用相同读数；例如只有温度时，气压即使是 NaN 也不参与判断。
+bool indoorChanged(const ClockViewModel& vm, const ClockViewModel& previous) {
+  if (vm.sensorValid != previous.sensorValid) return true;
+  if (!vm.sensorValid) return false;
+  return vm.hasIndoorPressure != previous.hasIndoorPressure ||
+         !equalWithTolerance(vm.indoorTempC, previous.indoorTempC, 0.05f) ||
+         (vm.hasIndoorPressure && !equalWithTolerance(vm.indoorPressureKpa, previous.indoorPressureKpa, 0.02f));
 }
 }  // namespace
 
@@ -69,16 +81,12 @@ void ClockRenderer::render(const ClockViewModel& vm, ThemeKind theme, bool force
 
   if (vm.showQrOverlay) {
     bool qrPayloadChanged = strcmp(vm.qrPayload, lastVm_.qrPayload) != 0;
-    bool indoorChanged = (vm.sensorValid != lastVm_.sensorValid) ||
-                         (vm.hasIndoorPressure != lastVm_.hasIndoorPressure) ||
-                         !equalWithTolerance(vm.indoorTempC, lastVm_.indoorTempC, 0.05f) ||
-                         !equalWithTolerance(vm.indoorPressureKpa, lastVm_.indoorPressureKpa, 0.02f);
     if (needFull || qrPayloadChanged) {
       tft.fillScreen(pal.canvas);
       renderTopBar(vm, theme, pal);
       renderQrPairingView(vm, pal);
       renderIndoorCard(vm, pal, true);
-    } else if (indoorChanged) {
+    } else if (indoorChanged(vm, lastVm_)) {
       renderIndoorCard(vm, pal, false);
     }
     unloadCurrentFont();
@@ -93,9 +101,9 @@ void ClockRenderer::render(const ClockViewModel& vm, ThemeKind theme, bool force
     tft.fillScreen(pal.canvas);
     renderTopBar(vm, theme, pal);
     renderClockCard(vm, pal, true);
-    renderWeatherCard(vm, pal);
+    renderWeatherCard(vm, pal, true);
     renderIndoorCard(vm, pal, true);
-    renderForecastCard(vm, pal);
+    renderForecastCard(vm, pal, true);
     unloadCurrentFont();
     lastVm_ = vm;
     lastTheme_ = theme;
@@ -127,33 +135,11 @@ void ClockRenderer::render(const ClockViewModel& vm, ThemeKind theme, bool force
     renderSecondsOnly(vm, pal);
   }
 
-  bool weatherChanged = (vm.weatherValid != lastVm_.weatherValid) ||
-                        (vm.weatherIcon != lastVm_.weatherIcon) ||
-                        (vm.outdoorTempC != lastVm_.outdoorTempC) ||
-                        (strcmp(vm.weatherText, lastVm_.weatherText) != 0) ||
-                        (strcmp(vm.weatherSubText, lastVm_.weatherSubText) != 0);
-  if (weatherChanged) {
-    renderWeatherCard(vm, pal);
-  }
-
-  bool indoorChanged = (vm.sensorValid != lastVm_.sensorValid) ||
-                       (vm.hasIndoorPressure != lastVm_.hasIndoorPressure) ||
-                       !equalWithTolerance(vm.indoorTempC, lastVm_.indoorTempC, 0.05f) ||
-                       !equalWithTolerance(vm.indoorPressureKpa, lastVm_.indoorPressureKpa, 0.02f);
-  if (indoorChanged) {
+  renderWeatherCard(vm, pal, false);
+  if (indoorChanged(vm, lastVm_)) {
     renderIndoorCard(vm, pal, false);
   }
-
-  bool forecastChanged = false;
-  for (int i = 0; i < 3; ++i) {
-    if (!forecastEqual(vm.forecast[i], lastVm_.forecast[i])) {
-      forecastChanged = true;
-      break;
-    }
-  }
-  if (forecastChanged) {
-    renderForecastCard(vm, pal);
-  }
+  renderForecastCard(vm, pal, false);
 
   unloadCurrentFont();
   lastVm_ = vm;
@@ -345,32 +331,54 @@ void ClockRenderer::renderSecondsOnly(const ClockViewModel& vm, const ThemePalet
   tft.drawString(secBuf, lastSecX_, lastSecBaselineY_);
 }
 
-void ClockRenderer::renderWeatherCard(const ClockViewModel& vm, const ThemePalette& pal) {
+/**
+ * 长风力文字可能越过卡片，必须让绘制与擦除使用同一个区域，不能只擦新串宽度。
+ * text 为空也要擦除；centerY 为屏幕坐标，height 包含字形上下留白，颜色由调用方指定。
+ * 例如副标题用中心 r.y + 174、高 24；fullCard 时已有底色，无需重复刷屏。
+ */
+void ClockRenderer::renderWeatherLine(const char* text, int16_t centerY, int16_t height,
+                                      uint16_t color, uint16_t background, bool fullCard) {
   TFT_eSPI& tft = display_->tft();
   const UiRect& r = kWeatherCardRect;
-  tft.fillSmoothRoundRect(r.x, r.y, r.w, r.h, r.r, pal.card, pal.canvas);
-
-  int16_t cx = r.x + r.w / 2;
-  drawWeatherIcon(tft, vm.weatherIcon, cx, r.y + 52, 62, pal, pal.card);
-
-  char tempBuf[16];
-  if (vm.weatherValid) {
-    snprintf(tempBuf, sizeof(tempBuf), "%d°", static_cast<int>(vm.outdoorTempC));
-  } else {
-    strcpy(tempBuf, "--°");
+  const int16_t top = centerY - height / 2;
+  if (!fullCard) tft.fillRect(r.x + 4, top, r.w - 8, height, background);
+  if (text[0]) {
+    tft.setViewport(r.x + 4, top, r.w - 8, height, false);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(color, background);
+    tft.drawString(text, r.x + r.w / 2, centerY);
+    tft.resetViewport();
   }
-  loadFontExclusive(kFontSub40());
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(pal.textPrimary, pal.card);
-  tft.drawString(tempBuf, cx, r.y + 116);
+}
 
-  loadFontExclusive(kFontUiZh());
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(vm.weatherValid ? pal.textPrimary : pal.textSecondary, pal.card);
-  tft.drawString(vm.weatherText, cx, r.y + 150);
-
-  tft.setTextColor(pal.textSecondary, pal.card);
-  tft.drawString(vm.weatherSubText, cx, r.y + 174);
+void ClockRenderer::renderWeatherCard(const ClockViewModel& vm, const ThemePalette& pal, bool fullCard) {
+  TFT_eSPI& tft = display_->tft();
+  const UiRect& r = kWeatherCardRect;
+  if (fullCard) {
+    tft.fillSmoothRoundRect(r.x, r.y, r.w, r.h, r.r, pal.card, pal.canvas);
+  }
+  const bool validityChanged = vm.weatherValid != lastVm_.weatherValid;
+  if (fullCard || validityChanged || (vm.weatherValid && vm.weatherIcon != lastVm_.weatherIcon)) {
+    const int16_t cx = r.x + r.w / 2;
+    // 给太阳光线的抗锯齿边缘多留 3 像素，避免晴转阴后留下亮点。
+    if (!fullCard) tft.fillRect(cx - 34, r.y + 18, 68, 68, pal.card);
+    drawWeatherIcon(tft, vm.weatherValid ? vm.weatherIcon : WeatherIconId::Pending, cx, r.y + 52, 62, pal, pal.card);
+  }
+  if (fullCard || validityChanged || (vm.weatherValid && vm.outdoorTempC != lastVm_.outdoorTempC)) {
+    char tempBuf[16] = "--°";
+    if (vm.weatherValid) snprintf(tempBuf, sizeof(tempBuf), "%d°", static_cast<int>(vm.outdoorTempC));
+    loadFontExclusive(kFontSub40());
+    renderWeatherLine(tempBuf, r.y + 116, 44, pal.textPrimary, pal.card, fullCard);
+  }
+  if (fullCard || validityChanged || strcmp(vm.weatherText, lastVm_.weatherText) != 0) {
+    loadFontExclusive(kFontUiZh());
+    renderWeatherLine(vm.weatherText, r.y + 150, 24, vm.weatherValid ? pal.textPrimary : pal.textSecondary,
+                      pal.card, fullCard);
+  }
+  if (fullCard || strcmp(vm.weatherSubText, lastVm_.weatherSubText) != 0) {
+    loadFontExclusive(kFontUiZh());
+    renderWeatherLine(vm.weatherSubText, r.y + 174, 24, pal.textSecondary, pal.card, fullCard);
+  }
 }
 
 void ClockRenderer::renderIndoorCard(const ClockViewModel& vm, const ThemePalette& pal, bool fullCard) {
@@ -404,28 +412,35 @@ void ClockRenderer::renderIndoorCard(const ClockViewModel& vm, const ThemePalett
   tft.drawString(valueBuf, r.x + r.w / 2, r.y + 44);
 }
 
-void ClockRenderer::renderForecastCard(const ClockViewModel& vm, const ThemePalette& pal) {
+void ClockRenderer::renderForecastCard(const ClockViewModel& vm, const ThemePalette& pal, bool fullCard) {
   TFT_eSPI& tft = display_->tft();
   const UiRect& r = kForecastCardRect;
-  tft.fillSmoothRoundRect(r.x, r.y, r.w, r.h, r.r, pal.card, pal.canvas);
-
-  bool anyValid = vm.forecast[0].valid || vm.forecast[1].valid || vm.forecast[2].valid;
-  if (!anyValid) {
-    loadFontExclusive(kFontUiZh());
-    tft.setTextDatum(MC_DATUM);
-    tft.setTextColor(pal.textSecondary, pal.card);
-    tft.drawString("未来三天预报 · 待接入天气源", r.x + r.w / 2, r.y + r.h / 2);
-    return;
+  if (fullCard) {
+    tft.fillSmoothRoundRect(r.x, r.y, r.w, r.h, r.r, pal.card, pal.canvas);
   }
 
-  int16_t colW = r.w / 3;
+  const bool anyValid = vm.forecast[0].valid || vm.forecast[1].valid || vm.forecast[2].valid;
+  const bool hadForecast = lastVm_.forecast[0].valid || lastVm_.forecast[1].valid || lastVm_.forecast[2].valid;
+  if (!fullCard && !hadForecast) {
+    if (!anyValid) return;
+    // 空状态的一行提示横跨三列，不能只擦有新数据的那一列。
+    tft.fillRect(r.x, r.y + r.h / 2 - 12, r.w, 24, pal.card);
+  }
+
+  const int16_t colW = r.w / 3;
   for (int i = 0; i < 3; ++i) {
     const ForecastItem& item = vm.forecast[i];
-    int16_t cx = r.x + colW * i + colW / 2;
+    if (!fullCard && hadForecast && anyValid && forecastEqual(item, lastVm_.forecast[i])) continue;
+    const int16_t cx = r.x + colW * i + colW / 2;
+    // 图标与两行字的抗锯齿像素紧邻，按列更新，首尾列避开卡片下方圆角。
+    const int16_t left = r.x + colW * i + (i == 0 ? r.r : 0);
+    const int16_t width = colW - (i == 1 ? 0 : r.r);
+    if (!fullCard && hadForecast) tft.fillRect(left, r.y + 3, width, r.h - 3, pal.card);
+    if (!anyValid) continue;
+    tft.setViewport(left, r.y + 3, width, r.h - 3, false);
     loadFontExclusive(kFontUiZh());
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(pal.textSecondary, pal.card);
-    // 18px 中文字库的斜杠向下占 10px；三行一起上移，给日期和温度各留 3px。
     tft.drawString(item.valid ? item.dayLabel : "--", cx, r.y + 13);
 
     drawWeatherIcon(tft, item.valid ? item.icon : WeatherIconId::Pending, cx, r.y + 30, 16, pal, pal.card);
@@ -438,6 +453,13 @@ void ClockRenderer::renderForecastCard(const ClockViewModel& vm, const ThemePale
       tft.setTextColor(pal.textPrimary, pal.card);
       tft.drawString(rangeBuf, cx, r.y + 49);
     }
+    tft.resetViewport();
+  }
+  if (!anyValid) {
+    loadFontExclusive(kFontUiZh());
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(pal.textSecondary, pal.card);
+    tft.drawString("未来三天预报 · 待接入天气源", r.x + r.w / 2, r.y + r.h / 2);
   }
 }
 

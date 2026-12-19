@@ -5,6 +5,13 @@ import type { WeatherIconId } from './ui';
 
 export type WeatherProvider = 'openmeteo' | 'amap' | 'moji';
 
+export const WIFI_LIMIT = 5;
+
+/** 保存沿用旧请求体；例如 { action: 'connect', ssid: 'Studio' } 只引用设备上的凭据。 */
+export type WifiRequest =
+  | { ssid: string; password: string; keepExistingPassword: boolean }
+  | { ssid: string; action: 'connect' | 'forget' };
+
 export interface NetworkStatus {
   configured: boolean;
   connected: boolean;
@@ -15,6 +22,8 @@ export interface NetworkStatus {
   rssi: number;
   ssid: string;
   hasPassword: boolean;
+  // 旧固件没有此字段，不能把缺失当成空列表并向它发送切换或删除请求。
+  savedNetworks?: { ssid: string; hasPassword: boolean }[];
   ip: string;
   apSsid: string;
   apIp: string;
