@@ -1,0 +1,38 @@
+# 本地工程快照和设备备份可能包含私有配置，不能随源码发布。
+/backups/
+*.bin
+*.elf
+*.hex
+*.map
+*.zip
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+
+# Python 与 PlatformIO 环境由构建工具准备。
+/.venv/
+/.pio-core/
+/firmware/.pio/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 网页压缩包和资源索引均由 embed_web.py 重建；字库是构建输入，不能忽略。
+/web/node_modules/
+/web/.vite/
+/web/dist/
+/firmware/generated_web/
+/firmware/src/web_assets_table.cpp
+/dist/
+*.tsbuildinfo
+
+# 本地编辑状态和诊断日志。
+.idea/
+.vscode/*.local.json
+*.log
+*.swp
+.DS_Store
+Thumbs.db

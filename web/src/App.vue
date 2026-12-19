@@ -1,0 +1,778 @@
+<script setup lang="ts">
+/**
+ * 功能：管理后台入口，协调设备状态、外观配置、扫码配网/NTP/天气服务与实时 480x320 预览。
+ */
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import NavBar from './components/layout/NavBar.vue';
+import PreviewToolbar from './components/preview/PreviewToolbar.vue';
+import AppearanceView from './components/views/AppearanceView.vue';
+import DeviceView from './components/views/DeviceView.vue';
+import HistoryView from './components/views/HistoryView.vue';
+import NetworkWeatherView from './components/views/NetworkWeatherView.vue';
+import OverviewView from './components/views/OverviewView.vue';
+import {
+  loadSystemInfo,
+  loadUiConfig,
+  saveUiConfig,
+  sendUiPreview,
+  shouldUseScenarioToolbar,
+} from './services/deviceApi';
+import {
+  loadNetworkStatus,
+  loadWeatherConfig,
+  saveCustomCaPem,
+  saveWeatherConfig,
+  saveWifiCredentials,
+  scanWifiNetworks,
+  togglePortalQr,
+  triggerWeatherRefresh,
+} from './services/networkApi';
+import {
+  confirmOtaApp,
+  loadOtaStatus,
+  rollbackOtaApp,
+  type OtaStatus,
+} from './services/otaApi';
+import {
+  loadAlarmConfig,
+  loadBuzzerStatus,
+  saveAlarmConfig,
+  stopBuzzer,
+  testBuzzer,
+} from './services/alarmApi';
+import { DEFAULT_UI_CONFIG, getWeatherPreset } from './services/mockData';
+import type { AlarmConfig, AlarmRuntime, BuzzerPattern } from './types/alarm';
+import type { SystemInfo } from './types/device';
+import type {
+  NetworkStatus,
+  WeatherConfigResponse,
+  WeatherProvider,
+  WifiScanItem,
+} from './types/network';
+import type {
+  AdminTabId,
+  AppearanceMode,
+  ClockPreviewData,
+  PreviewScenario,
+  ThemeKind,
+  UiConfig,
+  UiRuntimeState,
+} from './types/ui';
+import { resolveAppliedBrightness, resolveEffectiveTheme } from './utils/appearance';
+
+const activeTab = ref<AdminTabId>('overview');
+const systemInfo = ref<SystemInfo | null>(null);
+const savedConfig = ref<UiConfig>({ ...DEFAULT_UI_CONFIG });
+const draftConfig = ref<UiConfig>({ ...DEFAULT_UI_CONFIG });
+const runtime = ref<UiRuntimeState | null>(null);
+const networkStatus = ref<NetworkStatus | null>(null);
+const weatherData = ref<WeatherConfigResponse | null>(null);
+const otaStatus = ref<OtaStatus | null>(null);
+const alarmConfig = ref<AlarmConfig | null>(null);
+const alarmRuntime = ref<AlarmRuntime | null>(null);
+const alarmBusy = ref(false);
+const alarmFeedback = ref('');
+const alarmFeedbackError = ref(false);
+const scanResults = ref<WifiScanItem[]>([]);
+const scanning = ref(false);
+const isMock = ref(false);
+const errorMessage = ref('');
+const busy = ref(false);
+const feedbackText = ref('');
+const feedbackError = ref(false);
+const showToolbar = shouldUseScenarioToolbar();
+
+const scenario = ref<PreviewScenario>({
+  enabled: showToolbar,
+  timeSynced: true,
+  minutes: 9 * 60 + 30,
+  second: 18,
+  weatherPreset: 'partly_cloudy',
+  sensorOnline: true,
+  tfMounted: true,
+  wifiState: 'connected',
+  showQrOverlay: false,
+});
+
+let tickTimer: number | null = null;
+let weatherPollTimer: number | null = null;
+let weatherPollLeft = 0;
+let buzzerPollTimer: number | null = null;
+const liveUptimeOffset = ref(0);
+
+const isDirty = computed(
+  () => JSON.stringify(draftConfig.value) !== JSON.stringify(savedConfig.value),
+);
+
+const effectiveTimeSynced = computed(() =>
+  scenario.value.enabled
+    ? scenario.value.timeSynced
+    : Boolean(networkStatus.value?.timeSynced || runtime.value?.timeSynced),
+);
+
+const effectiveMinutes = computed(() => {
+  if (scenario.value.enabled) return scenario.value.minutes;
+  return runtime.value?.currentMinutes ?? 0;
+});
+
+const activeConfigForPreview = computed(() =>
+  activeTab.value === 'appearance' ? draftConfig.value : savedConfig.value,
+);
+
+const effectiveTheme = computed<ThemeKind>(() =>
+  resolveEffectiveTheme(
+    activeConfigForPreview.value,
+    effectiveTimeSynced.value,
+    effectiveMinutes.value,
+    Boolean(runtime.value?.previewActive),
+    runtime.value?.resolvedTheme ?? 'dark',
+  ),
+);
+
+const appliedBrightness = computed(() =>
+  resolveAppliedBrightness(
+    activeConfigForPreview.value,
+    effectiveTheme.value,
+    Boolean(runtime.value?.previewActive),
+    runtime.value?.previewActive ? runtime.value.appliedBrightness : null,
+  ),
+);
+
+const previewData = computed<ClockPreviewData>(() => {
+  const cfg = activeConfigForPreview.value;
+  const minutes = effectiveMinutes.value;
+  const info = systemInfo.value;
+  const now = new Date();
+
+  const wifiConnected = scenario.value.enabled
+    ? scenario.value.wifiState === 'connected'
+    : Boolean(networkStatus.value?.connected ?? info?.wifiConnected);
+  const apMode = scenario.value.enabled
+    ? scenario.value.wifiState === 'ap'
+    : Boolean(networkStatus.value?.apActive ?? !wifiConnected);
+  const sensorValid = scenario.value.enabled
+    ? scenario.value.sensorOnline
+    : Boolean(info?.sensor.detected && info.sensor.temperatureC !== null);
+  const tfMounted = scenario.value.enabled
+    ? scenario.value.tfMounted
+    : Boolean(info?.tfCard.mounted);
+  const showQrOverlay = scenario.value.enabled
+    ? scenario.value.showQrOverlay
+    : Boolean(networkStatus.value?.showingQr);
+
+  // 开发预览模式下使用调试条天气预设；连真机时直接渲染真实天气状态
+  const useSimWeather = scenario.value.enabled;
+  const preset = getWeatherPreset(useSimWeather ? scenario.value.weatherPreset : 'pending');
+  const liveWs = weatherData.value?.state;
+  const hasLiveWeather = !useSimWeather && Boolean(liveWs?.valid);
+
+  const weatherValid = useSimWeather ? preset.valid : hasLiveWeather;
+  const weatherIcon = useSimWeather ? preset.id : hasLiveWeather ? liveWs!.icon : 'pending';
+  const outdoorTempC = useSimWeather
+    ? preset.tempC
+    : hasLiveWeather
+      ? Math.round(liveWs!.tempC)
+      : null;
+  const weatherText = useSimWeather
+    ? preset.text
+    : hasLiveWeather
+      ? liveWs!.description
+      : liveWs?.lastError
+        ? '等待天气'
+        : '待获取天气';
+  const weatherSubText = useSimWeather
+    ? preset.subText
+    : hasLiveWeather
+      ? `${liveWs!.hasHumidity ? `${Math.round(liveWs!.humidityPct)}%` : ''}${liveWs!.hasHumidity && liveWs!.windText ? ' · ' : ''}${liveWs!.windText}`
+      : wifiConnected
+        ? '正在同步中'
+        : '离线待联网';
+  const forecast = useSimWeather
+    ? preset.forecast
+    : hasLiveWeather
+      ? liveWs!.forecast
+      : [];
+  const cityLabel = !useSimWeather && liveWs?.cityName && wifiConnected
+    ? `${liveWs.cityName} · 天气时钟`
+    : wifiConnected
+      ? '已联网 · 天气时钟'
+      : '待配网 · 天气时钟';
+  const ipText = scenario.value.enabled
+    ? (wifiConnected ? '192.168.1.108' : '192.168.4.1')
+    : (wifiConnected ? (networkStatus.value?.ip || info?.ipAddress || '') : (networkStatus.value?.apIp || '192.168.4.1'));
+  const providerNames: Record<WeatherProvider, string> = {
+    openmeteo: 'Open-Meteo',
+    amap: '高德天气',
+    moji: '墨迹天气',
+  };
+  const weatherProviderLabel = !useSimWeather && liveWs
+    ? providerNames[liveWs.provider]
+    : undefined;
+
+  return {
+    theme: effectiveTheme.value,
+    timeSynced: effectiveTimeSynced.value,
+    hour: Math.floor(minutes / 60),
+    minute: minutes % 60,
+    second: scenario.value.enabled ? scenario.value.second : now.getSeconds(),
+    month: now.getMonth() + 1,
+    day: now.getDate(),
+    weekday: now.getDay(),
+    uptimeSeconds: (info?.uptimeSeconds ?? 0) + liveUptimeOffset.value,
+    showSeconds: cfg.showSeconds,
+    use24Hour: cfg.use24Hour,
+    locationText: cityLabel,
+    ipText,
+    wifiConnected,
+    apMode,
+    tfMounted,
+    showQrOverlay,
+    apSsid: networkStatus.value?.apSsid || 'WeatherClock-A1B2C3',
+    apIp: networkStatus.value?.apIp || '192.168.4.1',
+    weatherValid,
+    weatherProviderLabel,
+    weatherError: !useSimWeather ? (liveWs?.lastError || '') : '',
+    weatherLoading: !useSimWeather ? Boolean(liveWs?.loading) : false,
+    weatherIcon,
+    outdoorTempC,
+    weatherText,
+    weatherSubText,
+    sensorValid,
+    indoorTempC: sensorValid ? (info?.sensor.temperatureC ?? 23.4) : null,
+    indoorPressureKpa: sensorValid ? (info?.sensor.pressureKpa ?? 101.28) : null,
+    forecast,
+  };
+});
+
+function setFeedback(text: string, isErr = false) {
+  feedbackText.value = text;
+  feedbackError.value = isErr;
+}
+
+async function handleSaveConfig() {
+  busy.value = true;
+  setFeedback('');
+  try {
+    const res = await saveUiConfig({ ...draftConfig.value }, isMock.value);
+    savedConfig.value = { ...res.data.config };
+    draftConfig.value = { ...res.data.config };
+    runtime.value = res.data.runtime;
+    setFeedback(isMock.value ? '已更新模拟预览配置' : '已保存并同步到时钟屏幕');
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '保存失败', true);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleQuickMode(mode: AppearanceMode) {
+  const next = { ...savedConfig.value, appearanceMode: mode };
+  draftConfig.value = next;
+  await handleSaveConfig();
+}
+
+async function handleDevicePreview(theme: ThemeKind | null) {
+  busy.value = true;
+  setFeedback('');
+  try {
+    // 预览目标主题时必须按目标主题计算昼/夜亮度，避免沿用切换前的旧亮度
+    const targetBrightness =
+      theme === null
+        ? null
+        : resolveAppliedBrightness(activeConfigForPreview.value, theme, false, null);
+    const res = await sendUiPreview(
+      { theme, brightness: targetBrightness, durationSeconds: 30 },
+      isMock.value,
+    );
+    runtime.value = res.data.runtime;
+    setFeedback(
+      theme === null
+        ? '已退出临时预览'
+        : `已在${isMock.value ? '模拟' : '真机'}屏幕临时预览${theme === 'light' ? '浅色' : '深色'}（30 秒后恢复）`,
+    );
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '预览请求失败', true);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function handleResetDraft() {
+  draftConfig.value = { ...savedConfig.value };
+  setFeedback('');
+}
+
+async function handleScanWifi() {
+  scanning.value = true;
+  setFeedback('');
+  try {
+    let res = await scanWifiNetworks(isMock.value);
+    if (res.scanning) {
+      await new Promise((r) => window.setTimeout(r, 2200));
+      res = await scanWifiNetworks(isMock.value);
+    }
+    scanResults.value = res.networks;
+    setFeedback(res.networks.length ? `扫描到 ${res.networks.length} 个网络` : '暂未扫描到可用网络');
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '扫描失败', true);
+  } finally {
+    scanning.value = false;
+  }
+}
+
+async function handleSaveWifi(payload: { ssid: string; password: string; keepExistingPassword: boolean }) {
+  busy.value = true;
+  setFeedback('');
+  try {
+    networkStatus.value = await saveWifiCredentials(payload, isMock.value);
+    setFeedback('已保存 Wi-Fi 凭据，设备正在尝试连接…');
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '保存 Wi-Fi 失败', true);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleToggleQr(showQr: boolean) {
+  busy.value = true;
+  setFeedback('');
+  try {
+    networkStatus.value = await togglePortalQr(showQr, isMock.value, 60);
+    setFeedback(showQr ? '已在屏幕展示配网二维码（60 秒后自动恢复）' : '已隐藏配网二维码');
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '切换失败', true);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function stopWeatherPoll() {
+  if (weatherPollTimer !== null) {
+    window.clearTimeout(weatherPollTimer);
+    weatherPollTimer = null;
+  }
+  weatherPollLeft = 0;
+}
+
+/** 触发保存/刷新后短轮询设备天气状态，避免页面一直停在异步请求前的旧结果。 */
+function startWeatherPoll(prevEpoch: number, prevError: string) {
+  stopWeatherPoll();
+  if (isMock.value) return;
+  weatherPollLeft = 15;
+  let seenLoading = false;
+  const runStep = async () => {
+    weatherPollLeft -= 1;
+    try {
+      const latest = await loadWeatherConfig();
+      weatherData.value = latest;
+      const st = latest.state;
+      if (st.loading) {
+        seenLoading = true;
+      }
+      if (!st.loading && st.updatedEpoch > prevEpoch) {
+        setFeedback(`已同步${st.cityName ? `「${st.cityName}」` : ''}天气：${st.description} ${Math.round(st.tempC)}°`);
+        stopWeatherPoll();
+        return;
+      }
+      if (!st.loading && st.lastError && (st.lastError !== prevError || seenLoading)) {
+        setFeedback(st.lastError, true);
+        stopWeatherPoll();
+        return;
+      }
+    } catch {
+      // 网络瞬断时继续按剩余次数重试
+    }
+    if (weatherPollLeft > 0) {
+      weatherPollTimer = window.setTimeout(runStep, 1200);
+    } else {
+      const latestErr = weatherData.value?.state.lastError;
+      setFeedback(latestErr || '后台仍在同步，请稍后查看最新状态', Boolean(latestErr));
+      stopWeatherPoll();
+    }
+  };
+  weatherPollTimer = window.setTimeout(runStep, 900);
+}
+
+async function handleSaveWeather(payload: {
+  provider: WeatherProvider;
+  cityName: string;
+  latitude: number;
+  longitude: number;
+  amapKey?: string;
+  clearAmapKey?: boolean;
+  mojiUrl?: string;
+}) {
+  busy.value = true;
+  setFeedback('');
+  const prevEpoch = weatherData.value?.state.updatedEpoch ?? 0;
+  const prevError = weatherData.value?.state.lastError ?? '';
+  try {
+    weatherData.value = await saveWeatherConfig(payload, isMock.value);
+    setFeedback(isMock.value ? '已更新模拟天气设置' : '天气设置已保存，正在同步最新数据…');
+    startWeatherPoll(prevEpoch, prevError);
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '保存天气设置失败', true);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleRefreshWeather() {
+  busy.value = true;
+  setFeedback('');
+  const prevEpoch = weatherData.value?.state.updatedEpoch ?? 0;
+  const prevError = weatherData.value?.state.lastError ?? '';
+  try {
+    weatherData.value = await triggerWeatherRefresh(isMock.value);
+    setFeedback(isMock.value ? '已刷新模拟天气' : '正在向天气源请求最新数据…');
+    startWeatherPoll(prevEpoch, prevError);
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '刷新失败', true);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleSaveCa(pem: string | null) {
+  busy.value = true;
+  setFeedback('');
+  const prevEpoch = weatherData.value?.state.updatedEpoch ?? 0;
+  const prevError = weatherData.value?.state.lastError ?? '';
+  try {
+    weatherData.value = await saveCustomCaPem(pem, isMock.value);
+    setFeedback(pem ? '自定义根 CA 已校验并保存，正在重验天气…' : '已恢复使用内置长期根证书');
+    startWeatherPoll(prevEpoch, prevError);
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '证书校验失败', true);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function refreshOtaOnly() {
+  try {
+    otaStatus.value = await loadOtaStatus(isMock.value);
+  } catch {
+    // OTA 状态刷新失败不阻断设备页浏览
+  }
+}
+
+async function handleConfirmOta() {
+  try {
+    otaStatus.value = await confirmOtaApp(isMock.value);
+    setFeedback('已确认保留当前固件版本');
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '确认固件失败', true);
+  }
+}
+
+async function handleRollbackOta() {
+  try {
+    otaStatus.value = await rollbackOtaApp(isMock.value);
+    setFeedback(isMock.value ? '已模拟触发回滚重启' : '已切换备用槽位，设备即将重启…');
+    if (!isMock.value) window.setTimeout(() => window.location.reload(), 9000);
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '回滚失败', true);
+  }
+}
+
+function stopBuzzerPoll() {
+  if (buzzerPollTimer !== null) {
+    window.clearTimeout(buzzerPollTimer);
+    buzzerPollTimer = null;
+  }
+}
+
+/** 仅在蜂鸣器发声期间短轮询，待机时不产生后台流量。 */
+function startBuzzerPoll() {
+  stopBuzzerPoll();
+  const step = async () => {
+    try {
+      const bs = await loadBuzzerStatus(isMock.value);
+      if (alarmRuntime.value) {
+        alarmRuntime.value = {
+          ...alarmRuntime.value,
+          ringing: bs.active,
+          reason: bs.reason,
+          pattern: bs.pattern,
+        };
+      }
+      if (bs.active) {
+        buzzerPollTimer = window.setTimeout(step, 1000);
+        return;
+      }
+    } catch {
+      // 单次网络抖动后停止轮询，避免无意义重试
+    }
+    stopBuzzerPoll();
+  };
+  buzzerPollTimer = window.setTimeout(step, 1000);
+}
+
+const ringBannerText = computed(() => {
+  const reason = alarmRuntime.value?.reason;
+  if (reason === 'alarm') return '闹钟响铃中';
+  if (reason === 'chime') return '整点报时响铃中';
+  return '蜂鸣器试响中';
+});
+
+async function handleSaveAlarm(nextCfg: AlarmConfig) {
+  alarmBusy.value = true;
+  alarmFeedback.value = '';
+  alarmFeedbackError.value = false;
+  try {
+    const res = await saveAlarmConfig(nextCfg, isMock.value);
+    alarmConfig.value = res.config;
+    alarmRuntime.value = res.runtime;
+    alarmFeedback.value = isMock.value ? '已保存（模拟预览）' : '已保存到设备';
+  } catch (err) {
+    alarmFeedback.value = err instanceof Error ? err.message : '保存失败';
+    alarmFeedbackError.value = true;
+  } finally {
+    alarmBusy.value = false;
+  }
+}
+
+async function handleTestBeep(pattern: BuzzerPattern) {
+  alarmBusy.value = true;
+  alarmFeedback.value = '';
+  alarmFeedbackError.value = false;
+  try {
+    const bs = await testBuzzer(pattern, isMock.value);
+    if (alarmRuntime.value) {
+      alarmRuntime.value = {
+        ...alarmRuntime.value,
+        ringing: bs.active,
+        reason: bs.reason,
+        pattern: bs.pattern,
+      };
+    }
+    alarmFeedback.value = isMock.value ? '已触发模拟试响' : '已发送试响指令';
+    if (bs.active) startBuzzerPoll();
+  } catch (err) {
+    alarmFeedback.value = err instanceof Error ? err.message : '试响失败';
+    alarmFeedbackError.value = true;
+  } finally {
+    alarmBusy.value = false;
+  }
+}
+
+async function handleStopBeep() {
+  stopBuzzerPoll();
+  alarmBusy.value = true;
+  try {
+    const bs = await stopBuzzer(isMock.value);
+    if (alarmRuntime.value) {
+      alarmRuntime.value = {
+        ...alarmRuntime.value,
+        ringing: bs.active,
+        reason: bs.reason,
+        pattern: bs.pattern,
+      };
+    }
+    alarmFeedback.value = '已停止响铃';
+    alarmFeedbackError.value = false;
+  } catch (err) {
+    alarmFeedback.value = err instanceof Error ? err.message : '停音失败';
+    alarmFeedbackError.value = true;
+  } finally {
+    alarmBusy.value = false;
+  }
+}
+
+async function refreshSystemInfoOnly() {
+  try {
+    const infoRes = await loadSystemInfo();
+    systemInfo.value = infoRes.data;
+  } catch {
+    // 状态刷新失败不影响当前历史页面操作反馈
+  }
+}
+
+onMounted(async () => {
+  try {
+    const [infoRes, uiRes, netRes, wxRes] = await Promise.all([
+      loadSystemInfo(),
+      loadUiConfig(),
+      loadNetworkStatus(),
+      loadWeatherConfig(),
+    ]);
+    systemInfo.value = infoRes.data;
+    savedConfig.value = { ...uiRes.data.config };
+    draftConfig.value = { ...uiRes.data.config };
+    runtime.value = uiRes.data.runtime;
+    networkStatus.value = netRes;
+    weatherData.value = wxRes;
+    isMock.value = infoRes.isMock || uiRes.isMock;
+    otaStatus.value = await loadOtaStatus(isMock.value).catch(() => null);
+    const alarmRes = await loadAlarmConfig(isMock.value).catch(() => null);
+    if (alarmRes) {
+      alarmConfig.value = alarmRes.config;
+      alarmRuntime.value = alarmRes.runtime;
+      if (alarmRes.runtime.ringing) startBuzzerPoll();
+    }
+    if (!isMock.value && netRes.connected && (wxRes.state.loading || !wxRes.state.valid)) {
+      startWeatherPoll(wxRes.state.updatedEpoch, wxRes.state.lastError);
+    }
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : '无法加载设备状态';
+  }
+
+  tickTimer = window.setInterval(() => {
+    liveUptimeOffset.value += 1;
+    if (scenario.value.enabled) {
+      scenario.value.second = (scenario.value.second + 1) % 60;
+    }
+    if (runtime.value?.previewActive && runtime.value.previewRemainingSeconds > 0) {
+      runtime.value.previewRemainingSeconds -= 1;
+      if (runtime.value.previewRemainingSeconds === 0) {
+        runtime.value.previewActive = false;
+      }
+    }
+    if (otaStatus.value?.pendingVerify && otaStatus.value.confirmRemainingSec > 0) {
+      otaStatus.value.confirmRemainingSec -= 1;
+      if (otaStatus.value.confirmRemainingSec === 0) {
+        refreshOtaOnly();
+      }
+    }
+  }, 1000);
+});
+
+onUnmounted(() => {
+  if (tickTimer !== null) window.clearInterval(tickTimer);
+  stopWeatherPoll();
+  stopBuzzerPoll();
+});
+</script>
+
+<template>
+  <main class="shell">
+    <header class="topbar">
+      <div class="title-group">
+        <h1>天气时钟管理后台</h1>
+        <p class="subtitle">扫码配网 · NTP 校时 · 多源天气 · 浅/深双外观</p>
+      </div>
+      <div class="header-right">
+        <span v-if="isMock" class="badge warn">电脑模拟预览</span>
+        <span v-else-if="systemInfo" class="badge ok">已连接设备</span>
+      </div>
+    </header>
+
+    <NavBar v-model="activeTab" />
+
+    <div v-if="alarmRuntime?.ringing" class="ota-banner">
+      <span>{{ ringBannerText }}</span>
+      <div class="ota-banner-actions">
+        <button type="button" class="soft-btn" @click="handleStopBeep">停止响铃</button>
+      </div>
+    </div>
+
+    <div v-if="otaStatus?.pendingVerify" class="ota-banner">
+      <span>新固件试运行中（{{ otaStatus.confirmRemainingSec }} 秒后自动确认保留）</span>
+      <div class="ota-banner-actions">
+        <button type="button" class="soft-btn" @click="handleConfirmOta">立即确认</button>
+        <button v-if="otaStatus.canRollBack" type="button" class="soft-btn" @click="handleRollbackOta">立即回滚</button>
+      </div>
+    </div>
+
+    <div v-if="errorMessage" class="error-box">{{ errorMessage }}</div>
+
+    <OverviewView
+      v-if="activeTab === 'overview'"
+      :preview-data="previewData"
+      :system-info="systemInfo"
+      :config="savedConfig"
+      :runtime="runtime"
+      :applied-brightness="appliedBrightness"
+      :busy="busy"
+      @quick-mode="handleQuickMode"
+      @preview-device="handleDevicePreview"
+      @goto-appearance="activeTab = 'appearance'"
+    />
+
+    <AppearanceView
+      v-else-if="activeTab === 'appearance'"
+      v-model:draft="draftConfig"
+      :dirty="isDirty"
+      :busy="busy"
+      :preview-data="previewData"
+      :runtime="runtime"
+      :applied-brightness="appliedBrightness"
+      :feedback-text="feedbackText"
+      :feedback-error="feedbackError"
+      @save="handleSaveConfig"
+      @reset="handleResetDraft"
+      @preview-device="handleDevicePreview"
+    />
+
+    <NetworkWeatherView
+      v-else-if="activeTab === 'network'"
+      :network="networkStatus"
+      :weather="weatherData"
+      :busy="busy"
+      :scan-results="scanResults"
+      :scanning="scanning"
+      :feedback-text="feedbackText"
+      :feedback-error="feedbackError"
+      @scan="handleScanWifi"
+      @save-wifi="handleSaveWifi"
+      @toggle-qr="handleToggleQr"
+      @save-weather="handleSaveWeather"
+      @refresh="handleRefreshWeather"
+      @save-ca="handleSaveCa"
+    />
+
+    <HistoryView
+      v-else-if="activeTab === 'history'"
+      :is-mock="isMock"
+      @status-changed="refreshSystemInfoOnly"
+    />
+
+    <DeviceView
+      v-else
+      :info="systemInfo"
+      :ota-status="otaStatus"
+      :alarm-config="alarmConfig"
+      :alarm-runtime="alarmRuntime"
+      :alarm-busy="alarmBusy"
+      :alarm-feedback="alarmFeedback"
+      :alarm-feedback-error="alarmFeedbackError"
+      :is-mock="isMock"
+      @refresh-ota="refreshOtaOnly"
+      @confirm-ota="handleConfirmOta"
+      @rollback-ota="handleRollbackOta"
+      @save-alarm="handleSaveAlarm"
+      @test-beep="handleTestBeep"
+      @stop-beep="handleStopBeep"
+    />
+
+    <PreviewToolbar v-if="showToolbar && (activeTab === 'overview' || activeTab === 'appearance')" v-model="scenario" />
+  </main>
+</template>
+
+<style scoped>
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ota-banner {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ota-banner-actions {
+  display: flex;
+  gap: 8px;
+}
+</style>

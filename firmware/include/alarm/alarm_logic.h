@@ -1,0 +1,165 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+/**
+ * 功能：定义整点报时与多组闹钟的数据结构及纯时间判定逻辑，零 Arduino 依赖。
+ * 原因：拆出纯函数后可在编译期用 static_assert 穷举跨午夜、防重入与单次自动关闭边界。
+ */
+// 避开 POSIX unistd.h 中的全局函数 alarm(unsigned)
+namespace clock_alarm {
+
+constexpr size_t kMaxAlarms = 5U;
+constexpr uint8_t kAllDaysMask = 0x7FU;
+constexpr uint8_t kWorkdaysMask = 0x1FU;
+constexpr uint8_t kDefaultChimeStartHour = 8U;
+constexpr uint8_t kDefaultChimeEndHour = 22U;
+constexpr uint8_t kTriggerSecondWindow = 15U;
+
+struct AlarmItem {
+  bool enabled;
+  uint8_t hour;
+  uint8_t minute;
+  // bit0=周一 .. bit6=周日；0 表示仅响一次，触发后自动关闭
+  uint8_t daysMask;
+};
+
+struct AlarmConfig {
+  bool chimeEnabled = false;
+  uint8_t chimeStartHour = kDefaultChimeStartHour;
+  uint8_t chimeEndHour = kDefaultChimeEndHour;
+  AlarmItem alarms[kMaxAlarms]{
+      {false, 7U, 30U, kWorkdaysMask},
+      {false, 8U, 0U, 0U},
+      {false, 12U, 0U, 0U},
+      {false, 18U, 0U, 0U},
+      {false, 22U, 0U, 0U},
+  };
+};
+
+struct LocalClockTime {
+  bool synced;
+  uint16_t year;
+  uint16_t yday;
+  uint8_t hour;
+  uint8_t minute;
+  uint8_t second;
+  // POSIX tm_wday：0=周日 .. 6=周六
+  uint8_t tmWday;
+};
+
+struct EvalTracker {
+  uint32_t lastAlarmMinuteKey;
+  uint32_t lastChimeHourKey;
+};
+
+struct EvalResult {
+  bool triggerAlarm = false;
+  bool triggerChime = false;
+  bool clearOnceMask[kMaxAlarms]{false, false, false, false, false};
+  uint32_t nextAlarmMinuteKey = 0U;
+  uint32_t nextChimeHourKey = 0U;
+};
+
+constexpr uint8_t tmWdayToMondayBit(uint8_t tmWday) {
+  return tmWday == 0U ? 6U : static_cast<uint8_t>(tmWday - 1U);
+}
+
+/**
+ * 功能：判断当前整点是否落在报时区间（含首尾）；start > end 时按跨午夜区间处理。
+ */
+constexpr bool isHourInChimeWindow(uint8_t hour, uint8_t startHour, uint8_t endHour) {
+  return hour <= 23U && startHour <= 23U && endHour <= 23U &&
+         (startHour <= endHour ? (hour >= startHour && hour <= endHour)
+                               : (hour >= startHour || hour <= endHour));
+}
+
+constexpr uint32_t makeMinuteKey(const LocalClockTime& now) {
+  return ((static_cast<uint32_t>(now.year) * 400UL + static_cast<uint32_t>(now.yday)) * 1440UL +
+          static_cast<uint32_t>(now.hour) * 60UL + static_cast<uint32_t>(now.minute)) +
+         1UL;
+}
+
+constexpr uint32_t makeHourKey(const LocalClockTime& now) {
+  return ((static_cast<uint32_t>(now.year) * 400UL + static_cast<uint32_t>(now.yday)) * 24UL +
+          static_cast<uint32_t>(now.hour)) +
+         1UL;
+}
+
+inline bool isValidItem(const AlarmItem& item) {
+  return item.hour <= 23U && item.minute <= 59U && (item.daysMask & ~kAllDaysMask) == 0U;
+}
+
+inline bool isValidConfig(const AlarmConfig& cfg) {
+  if (cfg.chimeStartHour > 23U || cfg.chimeEndHour > 23U) return false;
+  for (size_t i = 0; i < kMaxAlarms; ++i) {
+    if (!isValidItem(cfg.alarms[i])) return false;
+  }
+  return true;
+}
+
+inline void sanitizeConfig(AlarmConfig& cfg) {
+  if (cfg.chimeStartHour > 23U) cfg.chimeStartHour = kDefaultChimeStartHour;
+  if (cfg.chimeEndHour > 23U) cfg.chimeEndHour = kDefaultChimeEndHour;
+  for (size_t i = 0; i < kMaxAlarms; ++i) {
+    if (cfg.alarms[i].hour > 23U) cfg.alarms[i].hour = 8U;
+    if (cfg.alarms[i].minute > 59U) cfg.alarms[i].minute = 0U;
+    cfg.alarms[i].daysMask &= kAllDaysMask;
+  }
+}
+
+constexpr bool alarmMatches(const AlarmItem& item, const LocalClockTime& now) {
+  return item.enabled && item.hour == now.hour && item.minute == now.minute &&
+         (item.daysMask == 0U ||
+          (item.daysMask & static_cast<uint8_t>(1U << tmWdayToMondayBit(now.tmWday))) != 0U);
+}
+
+/**
+ * 功能：判定当前时刻是否需要触发闹钟或整点报时。
+ *       闹钟与整点同时命中时只响闹钟，并同时推进整点防重键避免随后补响。
+ */
+inline EvalResult evaluateTick(const AlarmConfig& cfg,
+                               const LocalClockTime& now,
+                               const EvalTracker& tracker) {
+  EvalResult res;
+  res.nextAlarmMinuteKey = tracker.lastAlarmMinuteKey;
+  res.nextChimeHourKey = tracker.lastChimeHourKey;
+
+  if (!now.synced || now.hour > 23U || now.minute > 59U || now.second > 59U) {
+    return res;
+  }
+
+  uint32_t minuteKey = makeMinuteKey(now);
+  uint32_t hourKey = makeHourKey(now);
+
+  if (now.second <= kTriggerSecondWindow && minuteKey != tracker.lastAlarmMinuteKey) {
+    bool anyAlarm = false;
+    for (size_t i = 0; i < kMaxAlarms; ++i) {
+      if (alarmMatches(cfg.alarms[i], now)) {
+        anyAlarm = true;
+        if (cfg.alarms[i].daysMask == 0U) {
+          res.clearOnceMask[i] = true;
+        }
+      }
+    }
+    if (anyAlarm) {
+      res.triggerAlarm = true;
+      res.nextAlarmMinuteKey = minuteKey;
+      // 同整点优先闹钟，消耗整点键防止闹钟结束后误补整点声
+      if (now.minute == 0U) {
+        res.nextChimeHourKey = hourKey;
+      }
+      return res;
+    }
+  }
+
+  if (cfg.chimeEnabled && now.minute == 0U && now.second <= kTriggerSecondWindow &&
+      hourKey != tracker.lastChimeHourKey &&
+      isHourInChimeWindow(now.hour, cfg.chimeStartHour, cfg.chimeEndHour)) {
+    res.triggerChime = true;
+    res.nextChimeHourKey = hourKey;
+  }
+  return res;
+}
+
+}  // namespace clock_alarm

@@ -1,0 +1,8 @@
+# 功能：16MB Flash 分区表（双 4MB OTA 应用分区 + 约 7.94MB LittleFS 资源分区）。
+# 注意：首次切换此分区表需在完成全片备份并获确认后经 USB 迁移；普通网页升级不改分区表。
+# Name,Type,SubType,Offset,Size,Flags
+nvs,data,nvs,0x9000,0x5000,
+otadata,data,ota,0xe000,0x2000,
+app0,app,ota_0,0x10000,0x400000,
+app1,app,ota_1,0x410000,0x400000,
+spiffs,data,spiffs,0x810000,0x7f0000,

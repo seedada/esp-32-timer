@@ -1,0 +1,57 @@
+#pragma once
+#include <stdint.h>
+#include "ui/ui_types.h"
+
+namespace net {
+
+/** 功能：支持的三种天气数据源（默认 Open-Meteo 免注册免 Key）。 */
+enum class WeatherProvider : uint8_t {
+  OpenMeteo = 0,
+  Amap = 1,
+  Moji = 2,
+};
+
+/** 功能：持久化于独立 NVS 命名空间 clock_v2_wx 的天气配置。 */
+struct WeatherConfig {
+  WeatherProvider provider = WeatherProvider::OpenMeteo;
+  char cityName[32] = "北京";
+  double latitude = 39.9042;
+  double longitude = 116.4074;
+  char amapKey[65] = "";
+  char mojiUrl[200] = "";
+};
+
+/** 功能：天气服务返回的未来单日预报。 */
+struct WeatherForecastDay {
+  bool valid = false;
+  char dayLabel[8] = "";
+  ui::WeatherIconId icon = ui::WeatherIconId::Pending;
+  int16_t lowC = 0;
+  int16_t highC = 0;
+};
+
+/** 功能：线程安全快照，供 ClockRenderer 与 HTTP 状态接口只读读取。 */
+struct WeatherState {
+  bool valid = false;
+  bool loading = false;
+  WeatherProvider provider = WeatherProvider::OpenMeteo;
+  char cityName[32] = "";
+  ui::WeatherIconId icon = ui::WeatherIconId::Pending;
+  float tempC = 0.0f;
+  bool hasHumidity = false;
+  float humidityPct = 0.0f;
+  bool hasPressure = false;
+  float pressureKpa = 0.0f;
+  char description[24] = "待接入天气源";
+  char windText[24] = "";
+  WeatherForecastDay forecast[3];
+  int64_t updatedEpoch = 0;
+  char lastError[96] = "";
+  int tlsErrorCode = 0;
+  bool usedCustomCa = false;
+};
+
+const char* weatherProviderToString(WeatherProvider provider);
+bool parseWeatherProvider(const char* text, WeatherProvider& out);
+
+}  // namespace net
