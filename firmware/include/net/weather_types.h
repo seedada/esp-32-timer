@@ -19,6 +19,26 @@ struct WeatherConfig {
   double longitude = 116.4074;
   char amapKey[65] = "";
   char mojiUrl[200] = "";
+
+  /** 地址可能带签名，禁止截断后覆盖有效配置。url 为空时保留，例如 updateMojiUrl("", true) 才清除。 */
+#if __cplusplus >= 201402L
+  constexpr
+#endif
+  bool updateMojiUrl(const char* url, bool clear) {
+    if (clear) {
+      mojiUrl[0] = '\0';
+    } else if (url[0]) {
+      const auto length = __builtin_strlen(url);
+      if (length >= sizeof(mojiUrl) || !isMojiPage(url)) return false;
+      for (unsigned i = 0; i <= length; ++i) mojiUrl[i] = url[i];
+    }
+    return true;
+  }
+
+  /** 保存与发起请求时都限定官方城市页，例：isMojiPage(cfg.mojiUrl)。 */
+  static constexpr bool isMojiPage(const char* url) {
+    return __builtin_strncmp(url, "https://tianqi.moji.com/weather/", 32) == 0;
+  }
 };
 
 /** 功能：天气服务返回的未来单日预报。 */

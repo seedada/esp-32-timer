@@ -423,7 +423,8 @@ String ClockWebServer::buildWeatherStateJson() const {
   size_t klen = strlen(cfg.amapKey);
   cfgObj["hasAmapKey"] = klen > 0;
   cfgObj["amapKeyMask"] = klen >= 4 ? String("****") + (cfg.amapKey + klen - 4) : (klen > 0 ? "****" : "");
-  cfgObj["mojiUrl"] = cfg.mojiUrl;
+  // 城市路径和查询参数都可能含私人信息，所有天气响应只说明是否已配置。
+  cfgObj["hasMojiUrl"] = cfg.mojiUrl[0] != '\0';
   cfgObj["hasCustomCa"] = weather_.hasCustomCa();
   cfgObj["builtinRootCaCount"] = static_cast<unsigned>(net::kWeatherRootCasCount);
 
@@ -474,7 +475,11 @@ void ClockWebServer::handleUpdateWeatherConfig() {
     server_.send(400, "application/json; charset=utf-8", "{\"error\":\"invalid_json\"}");
     return;
   }
-  net::WeatherConfig next = weather_.config();
+  net::WeatherConfig next;
+  if (!weather_.readConfig(next)) {
+    server_.send(503, "application/json; charset=utf-8", "{\"error\":\"weather_busy\"}");
+    return;
+  }
   if (doc.containsKey("provider") &&
       !net::parseWeatherProvider(doc["provider"].as<const char*>(), next.provider)) {
     server_.send(400, "application/json; charset=utf-8", "{\"error\":\"invalid_provider\"}");
@@ -495,8 +500,9 @@ void ClockWebServer::handleUpdateWeatherConfig() {
     next.amapKey[0] = '\0';
     keepKey = false;
   }
-  if (doc.containsKey("mojiUrl")) strlcpy(next.mojiUrl, doc["mojiUrl"] | "", sizeof(next.mojiUrl));
-  if (!weather_.updateConfig(next, keepKey)) {
+  // 旧页面可能发送空串；只有显式布尔值 true 才能删除设备中保存的地址。
+  const bool clearMoji = doc["clearMojiUrl"].is<bool>() && doc["clearMojiUrl"].as<bool>();
+  if (!next.updateMojiUrl(doc["mojiUrl"] | "", clearMoji) || !weather_.updateConfig(next, keepKey)) {
     server_.send(400, "application/json; charset=utf-8", "{\"error\":\"invalid_weather_config\"}");
     return;
   }
@@ -825,6 +831,11 @@ void ClockWebServer::sendSystemInfo() {
   doc["buildTime"] = __DATE__ " " __TIME__;
   doc["chipModel"] = ESP.getChipModel();
   doc["uptimeSeconds"] = uint32_t(millis() / 1000UL);
+  const int load = cpuLoadPercent();
+  if (load >= 0) doc["cpuLoadPct"] = load;
+  else doc["cpuLoadPct"] = nullptr;
+  doc["cpuMHz"] = ESP.getCpuFreqMHz();
+  doc["heapBytes"] = ESP.getHeapSize();
   doc["freeHeapBytes"] = ESP.getFreeHeap();
   doc["freeMaxAllocBytes"] = ESP.getMaxAllocHeap();
   const bool connected = network_.isConnected();
@@ -834,11 +845,6 @@ void ClockWebServer::sendSystemInfo() {
   doc["ipAddress"] = connected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
 
   JsonObject storage = doc.createNestedObject("storage");
-  const int load = cpuLoadPercent();
-  if (load >= 0) doc["cpuLoadPct"] = load;
-  else doc["cpuLoadPct"] = nullptr;
-  doc["cpuMHz"] = ESP.getCpuFreqMHz();
-  doc["heapBytes"] = ESP.getHeapSize();
   storage["plan"] = "Plan B 16MB (2x4MB App + 7.94MB LittleFS)";
   storage["flashBytes"] = ESP.getFlashChipSize();
   storage["littlefsReady"] = hardware_.littleFs().ready;
@@ -913,13 +919,13 @@ void ClockWebServer::sendSystemInfo() {
   buzzerObj["channel"] = bs.channel;
   buzzerObj["defaultFreqHz"] = CLOCK_BUZZER_FREQ_HZ;
   buzzerObj["pattern"] = buzzer::patternName(bs.pattern);
-
-  String body;
-  serializeJson(doc, body);
-  server_.send(200, "application/json; charset=utf-8", body);
-}
   // 文件名和扫描结果长度不定；不能把截断的状态当成有效采样。
   if (doc.overflowed()) {
     server_.send(500, "application/json", "{\"error\":\"system_info_overflow\"}");
     return;
   }
+
+  String body;
+  serializeJson(doc, body);
+  server_.send(200, "application/json; charset=utf-8", body);
+}

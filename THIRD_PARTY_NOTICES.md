@@ -2,7 +2,9 @@
 
 **本固件使用 Arduino-ESP32。该库及本项目对它的使用受 GNU LGPL 2.1 或后续版本约束。** 参见 [LGPL 2.1 全文](licenses/Arduino-ESP32.txt)、[相关文件版权声明](licenses/Arduino-headers.txt)及[分发与重新链接说明](ARDUINO_LGPL.md)。本文不能代替源码或重新链接材料。
 
-审查对象：ESP32 天气时钟 V2 2.0.0-rc.1 独立副本，`firmware.bin` SHA-256 `436f1d471d182ef916a6b42680da577be88baced8e667b8b2803bfa8112a79e7`。仅项目有权授权的原创部分适用 [MIT](LICENSE)，Copyright (c) 2026 吃鸡小分队。各项权利仍属于原作者。请保持本文件与所链接的许可、版权、免责和例外条款一起分发。单独发一个 BIN 不包含这些材料。
+本次核对对象：ESP32 天气时钟 V2 2.0.0-rc.1 本地构建，`firmware.bin` SHA-256 `bf61303b35f47a173633b5cf16d1fa0dc57e4682b8057ff06f50bdf0bb57bfa6`。已与构建报告及链接映射核对；该摘要仅标识本次镜像，不代表二进制分发许可已全部核清。
+
+仅项目有权授权的原创部分适用 [MIT](LICENSE)，Copyright (c) 2026 吃鸡小分队。各项权利仍属于原作者。请保持本文件与所链接的许可、版权、免责和例外条款一起分发。单独发一个 BIN 不包含这些材料。
 
 ## 源码包已经附带的第三方资源
 
@@ -10,10 +12,10 @@
 | --- | --- | --- |
 | Barlow Medium 76/38px | The Barlow Project Authors，2017；[来源](https://github.com/google/fonts/tree/main/ofl/barlow)，裁剪转换为 ClockDigits76/38 | [OFL 1.1](firmware/generated_fonts/Barlow-OFL.txt) |
 | Noto Sans SC Regular 18px | [Google Fonts](https://github.com/google/fonts/tree/main/ofl/notosanssc)，字重 400，裁剪转换为 ClockUI18 | [原始版权及 OFL 1.1](firmware/generated_fonts/NotoSansSC-OFL.txt) |
-| ILI9486 初始化 | Copyright (c) 2020 lovyan03；[Panel_ILI9486 6b09d5c3](https://github.com/lovyan03/LovyanGFX/blob/6b09d5c3bec906ad1b4b736ef5bb0060f097cdf9/src/lgfx/v1/panel/Panel_ILI948x.hpp)，适配 TFT_eSPI 命令格式，增设并口 RGB565；上述审查基线之后的横屏测试版将 B6 第二参数由 `0x22` 调整为 `0x02` | [FreeBSD 及上游声明](firmware/licenses/LovyanGFX.txt)；保留署名、条件和免责条款 |
+| ILI9486 初始化 | Copyright (c) 2020 lovyan03；[Panel_ILI9486 6b09d5c3](https://github.com/lovyan03/LovyanGFX/blob/6b09d5c3bec906ad1b4b736ef5bb0060f097cdf9/src/lgfx/v1/panel/Panel_ILI948x.hpp)，适配 TFT_eSPI 命令格式，增设并口 RGB565；当前横屏初始化将 B6 第二参数由 `0x22` 调整为 `0x02` | [FreeBSD 及上游声明](firmware/licenses/LovyanGFX.txt)；保留署名、条件和免责条款 |
 | 天气源信任根 | Mozilla 根库经 certifi 2026.11.20，提取 5 张 PEM 并转换为 C++ 头；不是对单张证书另行主张版权 | [certifi 声明](licenses/certifi.txt)、[MPL 2.0](licenses/MPL-2.0.txt)；按覆盖文件提供[生成头](firmware/include/net/weather_root_cas_generated.h)及[转换脚本](firmware/tools/generate_root_cas.py) |
 
-两套衍生字库继续按 OFL 分发，不单卖字体，不使用受保留的主字体名。源码和固件都应随附两份 OFL。对证书集合及其覆盖部分保留 MPL 通知，告知接收者可在同版本源码包上述路径取得可修改形式，按 MPL 2.0 提供，不把 MPL 扩展至无关文件。`requirements.txt` 未锁定 certifi，重建时须复核来源版本、选取内容及声明。
+两套衍生字库继续按 OFL 分发，不单卖字体，不使用受保留的主字体名。源码和固件都应随附两份 OFL。对证书集合及其覆盖部分保留 MPL 通知，告知接收者可在同版本源码包上述路径取得可修改形式，按 MPL 2.0 提供，不把 MPL 扩展至无关文件。[requirements.txt](requirements.txt) 已锁定 `certifi==2026.11.20`。升级时须重新生成证书头，复核所选根证书、来源版本及许可声明。
 
 ## 固件和内嵌网页
 

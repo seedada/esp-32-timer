@@ -4,11 +4,12 @@
 import type {
   NetworkStatus,
   WeatherConfigResponse,
-  WeatherProvider,
+  WeatherUpdate,
   WifiRequest,
   WifiScanResponse,
 } from '../types/network';
 import { WIFI_LIMIT } from '../types/network';
+import { DEMO_NETWORK } from './mockData';
 import { isPreviewQueryEnabled } from './deviceApi';
 
 let mockNet: NetworkStatus = {
@@ -19,16 +20,16 @@ let mockNet: NetworkStatus = {
   ntpConfigured: true,
   timeSynced: true,
   rssi: -54,
-  ssid: 'Home-WiFi (模拟)',
+  ssid: DEMO_NETWORK.ssid,
   hasPassword: true,
   savedNetworks: [
-    { ssid: 'Home-WiFi (模拟)', hasPassword: true },
-    { ssid: 'Studio-Guest', hasPassword: false },
+    { ssid: DEMO_NETWORK.ssid, hasPassword: true },
+    { ssid: DEMO_NETWORK.guest, hasPassword: false },
   ],
-  ip: '192.168.1.108',
-  apSsid: 'WeatherClock-A1B2C3',
+  ip: DEMO_NETWORK.ip,
+  apSsid: DEMO_NETWORK.apSsid,
   apIp: '192.168.4.1',
-  qrPayload: 'WIFI:T:nopass;S:WeatherClock-A1B2C3;;',
+  qrPayload: `WIFI:T:nopass;S:${DEMO_NETWORK.apSsid};;`,
   localTime: '2026-12-19 13:45:00',
 };
 
@@ -40,7 +41,7 @@ let mockWeather: WeatherConfigResponse = {
     longitude: 116.4074,
     hasAmapKey: false,
     amapKeyMask: '',
-    mojiUrl: '',
+    hasMojiUrl: false,
     hasCustomCa: false,
     builtinRootCaCount: 5,
   },
@@ -85,9 +86,9 @@ export async function scanWifiNetworks(forceMock: boolean): Promise<WifiScanResp
     return {
       scanning: false,
       networks: [
-        { ssid: 'Home-WiFi-2.4G', rssi: -48, secured: true },
-        { ssid: 'Studio-Guest', rssi: -63, secured: false },
-        { ssid: 'LivingRoom_MESH', rssi: -71, secured: true },
+        { ssid: DEMO_NETWORK.ssid, rssi: -48, secured: true },
+        { ssid: DEMO_NETWORK.guest, rssi: -63, secured: false },
+        { ssid: 'Demo-Network-01', rssi: -71, secured: true },
       ],
     };
   }
@@ -98,7 +99,7 @@ export async function scanWifiNetworks(forceMock: boolean): Promise<WifiScanResp
 
 /**
  * payload 按 SSID 引用凭据，forceMock 为真时仅模拟密码是否存在，不存储密码原文。
- * 例如 updateWifi({ action: 'forget', ssid: 'Studio-Guest' }, true)。
+ * 例如 updateWifi({ action: 'forget', ssid: 'Demo-Guest' }, true)。
  */
 export async function updateWifi(payload: WifiRequest, forceMock: boolean): Promise<NetworkStatus> {
   const full = `最多保存 ${WIFI_LIMIT} 个 Wi-Fi，请先删除一个网络`;
@@ -126,7 +127,7 @@ export async function updateWifi(payload: WifiRequest, forceMock: boolean): Prom
       configured: Boolean(selected),
       connected: Boolean(selected),
       apActive: !selected,
-      ip: selected ? '192.168.1.108' : '',
+      ip: selected ? DEMO_NETWORK.ip : '',
       rssi: selected ? -54 : 0,
       ssid: selected,
       hasPassword: Boolean(savedNetworks.find((item) => item.ssid === selected)?.hasPassword),
@@ -177,15 +178,7 @@ export async function loadWeatherConfig(): Promise<WeatherConfigResponse> {
 }
 
 export async function saveWeatherConfig(
-  payload: {
-    provider: WeatherProvider;
-    cityName: string;
-    latitude: number;
-    longitude: number;
-    amapKey?: string;
-    clearAmapKey?: boolean;
-    mojiUrl?: string;
-  },
+  payload: WeatherUpdate,
   forceMock: boolean,
 ): Promise<WeatherConfigResponse> {
   if (forceMock || isPreviewQueryEnabled()) {
@@ -203,7 +196,7 @@ export async function saveWeatherConfig(
         : payload.amapKey
           ? `****${payload.amapKey.slice(-4)}`
           : mockWeather.config.amapKeyMask,
-      mojiUrl: payload.mojiUrl ?? mockWeather.config.mojiUrl,
+      hasMojiUrl: !payload.clearMojiUrl && (Boolean(payload.mojiUrl) || mockWeather.config.hasMojiUrl),
     };
     mockWeather.state.provider = payload.provider;
     mockWeather.state.cityName = payload.cityName;

@@ -32,7 +32,7 @@ def test_root_cas_bundle() -> None:
 
 
 def test_qr_payload_fits_v3() -> None:
-    payload = 'WIFI:T:nopass;S:WeatherClock-A1B2C3;;'
+    payload = 'WIFI:T:nopass;S:WeatherClock-000000;;'
     assert len(payload) == 37
     # Version 3 ECC L 单块最大数据字节 = 55，Byte 模式需 len + 2 = 39 <= 55
     assert len(payload) + 2 <= 55
@@ -62,6 +62,17 @@ def test_refresh_snapshot() -> None:
     compiler = core.resolve() / 'packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-g++'
     probe = '''
 #include "net/weather_types.h"
+// 对真实配置结构执行连续操作，避免只验证前端模拟状态。
+constexpr bool mojiChanges() {
+  net::WeatherConfig cfg{};
+  if (!cfg.updateMojiUrl("https://tianqi.moji.com/weather/a", false)) return false;
+  cfg.provider = net::WeatherProvider::Amap;
+  if (!cfg.updateMojiUrl("", false) || cfg.mojiUrl[32] != 'a') return false;
+  if (cfg.updateMojiUrl("https://invalid.example/", false) || cfg.mojiUrl[32] != 'a') return false;
+  if (!cfg.updateMojiUrl("https://tianqi.moji.com/weather/b", false) || cfg.mojiUrl[32] != 'b') return false;
+  return cfg.updateMojiUrl("", true) && !cfg.mojiUrl[0];
+}
+static_assert(mojiChanges(), "moji write-only settings");
 constexpr net::WeatherState sample(int days) {
   net::WeatherState w{};
   w.valid = true;
@@ -91,7 +102,57 @@ def test_saved_wifi_api() -> None:
     assert 'network_.connectSaved(ssid)' in server and 'network_.forgetSaved(ssid)' in server
 
 
+def test_moji_url_privacy() -> None:
+    """无参数；随本脚本运行，防止读取、保存和刷新共用的响应再次带出城市页地址。"""
+    import subprocess
+    server = (ROOT / 'firmware/src/web_server.cpp').read_text(encoding='utf-8')
+    response = server.split('String ClockWebServer::buildWeatherStateJson() const {')[1].split('return body;')[0]
+    assert '"mojiUrl"' not in response, '天气响应泄露了墨迹地址'
+    assert '"hasMojiUrl"' in response and response.count('cfg.mojiUrl') == 1
+    service = (ROOT / 'firmware/src/net/weather_service.cpp').read_text(encoding='utf-8')
+    assert 'prefs.getString("moji_url"' in service and 'prefs.putString("moji_url", merged.mojiUrl)' in service
+    assert 'http.begin(client, cfg.mojiUrl)' in service
+    # 直接加载网页服务模块，不启动监听端口；任何误发的请求都会让测试失败。
+    probe = r'''
+import assert from 'node:assert/strict';
+import { createServer } from 'vite';
+globalThis.fetch = () => { throw Error('禁止访问设备'); };
+const vite = await createServer({
+  configFile: false, envFile: false, define: { __FIRMWARE_VERSION__: JSON.stringify('test') },
+  optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null },
+});
+try {
+  const api = await vite.ssrLoadModule('/src/services/networkApi.ts');
+  // 预览中的名称、二维码和模拟重连必须指向同一套演示数据，不能混入真实网络配置。
+  const net = await api.togglePortalQr(true, true);
+  assert.equal(net.ip, '192.0.2.100');
+  assert.equal(net.apIp, '192.168.4.1');
+  assert.equal(net.apSsid, 'WeatherClock-000000');
+  assert.equal(net.qrPayload, `WIFI:T:nopass;S:${net.apSsid};;`);
+  const scan = await api.scanWifiNetworks(true);
+  assert.ok(scan.networks.every(item => item.ssid.startsWith('Demo-')));
+  assert.ok(net.savedNetworks.every(saved => scan.networks.some(item => item.ssid === saved.ssid)));
+  const base = { provider: 'moji', cityName: '北京', latitude: 39.9, longitude: 116.4 };
+  const url = 'https://tianqi.moji.com/weather/china/example?test=private-marker';
+  function check(result, expected) {
+    assert.equal('mojiUrl' in result.config, false);
+    assert.equal(JSON.stringify(result).includes('private-marker'), false);
+    assert.equal(result.config.hasMojiUrl, expected);
+  }
+  check(await api.saveWeatherConfig(base, true), false);
+  check(await api.saveWeatherConfig({...base, mojiUrl: url}, true), true);
+  check(await api.saveWeatherConfig({...base, mojiUrl: '', provider: 'openmeteo'}, true), true);
+  check(await api.saveWeatherConfig({...base, provider: 'amap'}, true), true);
+  check(await api.saveWeatherConfig(base, true), true);
+  check(await api.triggerWeatherRefresh(true), true);
+  check(await api.saveWeatherConfig({...base, clearMojiUrl: true}, true), false);
+} finally { await vite.close(); }
+'''
+    subprocess.run(['node', '--input-type=module', '-'], input=probe, encoding='utf-8', cwd=ROOT / 'web', check=True)
+
+
 def main() -> None:
+    test_moji_url_privacy()
     test_refresh_snapshot()
     test_saved_wifi_api()
     test_root_cas_bundle()

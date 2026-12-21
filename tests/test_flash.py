@@ -12,7 +12,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts' / 'flash.py'
+# 02 前缀表示本地管理的单播地址；两个样本只用于 MemoryChip 的身份匹配与拒绝测试。
 MAC = '02:00:00:00:00:01'
+OTHER_MOCK_MAC = '02:00:00:00:00:02'
 sys.path.insert(0, str(SCRIPT.parent))
 
 
@@ -72,7 +74,7 @@ class FlashChecks(unittest.TestCase):
         chip = MemoryChip()
         flash.check_identity(chip, MAC)
         with self.assertRaises(ValueError):
-            flash.check_identity(chip, '02:00:00:00:00:02')
+            flash.check_identity(chip, OTHER_MOCK_MAC)
         for field, bad in [('CHIP_NAME', 'ESP32-S3'), ('secure_download_mode', True),
                            ('get_secure_boot_enabled', lambda: True), ('get_flash_encryption_enabled', lambda: True)]:
             with patch.object(chip, field, bad), self.assertRaises(ValueError):

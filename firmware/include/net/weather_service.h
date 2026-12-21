@@ -18,6 +18,8 @@ class WeatherService {
   void tick();
 
   WeatherConfig config() const;
+  /** 局部保存前需确认快照可用，例：if (!readConfig(next)) 返回忙碌；out 为当前配置。 */
+  bool readConfig(WeatherConfig& out) const;
   WeatherState state() const;
   bool hasCustomCa() const;
 

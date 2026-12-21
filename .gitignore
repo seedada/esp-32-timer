@@ -11,6 +11,27 @@
 *.key
 *.p12
 *.pfx
+*.pem
+*.p8
+*.ppk
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+
+# 配网凭据和个人配置可能出现在固件头文件或网页开发目录中。
+secrets.json
+credentials.json
+secrets.h
+wifi_credentials.h
+config.local.*
+
+# 单独导出的烧录报告也可能包含设备标识。
+flash_result.json
+*.dump
+*.bak
+*.backup
+*.core
 
 # Python 与 PlatformIO 环境由构建工具准备。
 /.venv/

@@ -12,14 +12,15 @@ import {
   type CitySearchResult,
   type NetworkStatus,
   type WeatherConfigResponse,
+  type WeatherUpdate,
   type WeatherProvider,
   type WifiScanItem,
 } from '../../types/network';
 
 const props = defineProps<{
-  network: NetworkStatus | null;
   // 两个入口共用组件，切换时不丢失尚未提交的城市和网络草稿。
   weatherTab: boolean;
+  network: NetworkStatus | null;
   weather: WeatherConfigResponse | null;
   busy: boolean;
   scanResults: WifiScanItem[];
@@ -32,17 +33,7 @@ const emit = defineEmits<{
   scan: [];
   'update-wifi': [payload: WifiRequest];
   'toggle-qr': [showQr: boolean];
-  'save-weather': [
-    payload: {
-      provider: WeatherProvider;
-      cityName: string;
-      latitude: number;
-      longitude: number;
-      amapKey?: string;
-      clearAmapKey?: boolean;
-      mojiUrl?: string;
-    },
-  ];
+  'save-weather': [payload: WeatherUpdate];
   refresh: [];
   'save-ca': [pem: string | null];
 }>();
@@ -62,6 +53,13 @@ const cityHint = ref('');
 const cityHintError = ref(false);
 const amapKeyInput = ref('');
 const mojiUrlDraft = ref('');
+const clearMojiUrl = ref(false);
+
+watch(providerDraft, () => {
+  // 切走后再保存其他天气源，不能提交隐藏的地址或删除意图。
+  mojiUrlDraft.value = '';
+  clearMojiUrl.value = false;
+});
 const copiedTarget = ref('');
 const caOpen = ref(false);
 const caInput = ref('');
@@ -88,7 +86,7 @@ watch(
     latDraft.value = cfg.latitude;
     lonDraft.value = cfg.longitude;
     coordsManuallyEdited.value = false;
-    mojiUrlDraft.value = cfg.mojiUrl;
+    // 轮询只更新配置状态，不用设备数据回填正在编辑的私人地址。
   },
   { immediate: true },
 );
@@ -257,8 +255,11 @@ async function submitWeather() {
     latitude: finalLat,
     longitude: finalLon,
     amapKey: amapKeyInput.value.trim() || undefined,
-    mojiUrl: mojiUrlDraft.value.trim(),
+    mojiUrl: clearMojiUrl.value ? undefined : mojiUrlDraft.value.trim() || undefined,
+    clearMojiUrl: clearMojiUrl.value || undefined,
   });
+  mojiUrlDraft.value = '';
+  clearMojiUrl.value = false;
   amapKeyInput.value = '';
 }
 </script>
@@ -487,10 +488,15 @@ async function submitWeather() {
           <span class="field-label">墨迹天气城市页地址（流式低内存解析）</span>
           <input
             v-model="mojiUrlDraft"
-            type="url"
+            type="password"
+            autocomplete="new-password"
+            :disabled="clearMojiUrl"
             class="text-input"
-            placeholder="粘贴城市页 https:// 地址"
+            :placeholder="weather?.config.hasMojiUrl ? '已保存，留空保留原地址' : '粘贴城市页 https:// 地址'"
           />
+          <label v-if="weather?.config.hasMojiUrl" class="muted">
+            <input v-model="clearMojiUrl" type="checkbox" /> 保存时清除已存地址
+          </label>
         </div>
 
         <div class="hint-panel">
@@ -637,15 +643,15 @@ async function submitWeather() {
   cursor: pointer;
 }
 
+@media(min-width:768px) {
+  .net-grid .form-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .saved-row {padding:10px;background:var(--bg-canvas);border-radius:12px}
+}
 .form-stack,
 .form-grid {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-@media(min-width:768px) {
-  .net-grid .form-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-  .saved-row {padding:10px;background:var(--bg-canvas);border-radius:12px}
 }
 
 .coord-pair {

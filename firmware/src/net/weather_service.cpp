@@ -123,11 +123,15 @@ void WeatherService::loadCustomCa() {
 
 WeatherConfig WeatherService::config() const {
   WeatherConfig copy;
-  if (lock_ && xSemaphoreTake(lock_, pdMS_TO_TICKS(50)) == pdTRUE) {
-    copy = config_;
-    xSemaphoreGive(lock_);
-  }
+  readConfig(copy);
   return copy;
+}
+
+bool WeatherService::readConfig(WeatherConfig& out) const {
+  if (!lock_ || xSemaphoreTake(lock_, pdMS_TO_TICKS(50)) != pdTRUE) return false;
+  out = config_;
+  xSemaphoreGive(lock_);
+  return true;
 }
 
 WeatherState WeatherService::state() const {
@@ -154,12 +158,14 @@ bool WeatherService::updateConfig(const WeatherConfig& next, bool keepExistingAm
     return false;
   }
   if (next.provider == WeatherProvider::Moji && strlen(next.mojiUrl) > 0 &&
-      strncmp(next.mojiUrl, "https://tianqi.moji.com/weather/", 32) != 0) {
+      !WeatherConfig::isMojiPage(next.mojiUrl)) {
     return false;
   }
 
   WeatherConfig merged = next;
-  if (lock_ && xSemaphoreTake(lock_, pdMS_TO_TICKS(100)) == pdTRUE) {
+  // 内存配置未能更新时不能继续写 NVS，否则重启前后使用的地址会不一致。
+  if (!lock_ || xSemaphoreTake(lock_, pdMS_TO_TICKS(100)) != pdTRUE) return false;
+  {
     if (keepExistingAmapKey) {
       strlcpy(merged.amapKey, config_.amapKey, sizeof(merged.amapKey));
     }
@@ -524,7 +530,7 @@ bool WeatherService::fetchAmap(const WeatherConfig& cfg, const char* caPem, Weat
 }
 
 bool WeatherService::fetchMoji(const WeatherConfig& cfg, const char* caPem, WeatherState& out) {
-  if (strncmp(cfg.mojiUrl, "https://tianqi.moji.com/weather/", 32) != 0) {
+  if (!WeatherConfig::isMojiPage(cfg.mojiUrl)) {
     strlcpy(out.lastError, "请填写 https://tianqi.moji.com/weather/ 地址", sizeof(out.lastError));
     return false;
   }

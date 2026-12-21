@@ -40,7 +40,7 @@
 | 构建固件、运行全部测试 | 再安装带 `venv` 和 `pip` 的 Python | Python 3.12.10，Windows 10 |
 | 实机操作 | 另需匹配的硬件、数据线和相应的串口驱动 | 未完成真机烧录验收 |
 
-这些是验证环境，不是最低版本承诺。Linux 和 macOS 尚未实测。首次构建需联网下载依赖和工具链，并预留足够的磁盘空间。无需全局安装 PlatformIO 或 Arduino IDE。
+这些是验证环境，不是最低版本承诺。Linux 和 macOS 尚未实测。首次构建需联网下载依赖和工具链，并预留足够的磁盘空间。天气根证书从 [requirements.txt](requirements.txt) 锁定的 `certifi==2026.11.20` 提取；升级证书库时须重新构建并核对第三方声明。无需全局安装 PlatformIO 或 Arduino IDE。
 
 ## 无硬件预览
 
@@ -58,6 +58,8 @@ pnpm --dir web build
 
 需要联调时，参照 [web/.env.example](web/.env.example) 创建 `web/.env.local`，将 `VITE_DEVICE_HOST` 设为自己设备的 HTTP 地址后重启开发服务器。**这会把 `/api` 的读写请求都转发到设备**，失败不会自动变成模拟成功。只看演示可在地址末尾加 `?preview=1` 或 `?mock=1`。不要把密码或 API Key 填进代理地址。
 
+预览中的 `Demo-*` 网络、`192.0.2.100` 和 `WeatherClock-000000` 均为演示数据，不是设备连接参数。配网热点的默认访问地址仍为 `192.168.4.1`。墨迹城市页地址只在填写时提交，管理端只显示是否已保存；留空保留原地址，勾选清除并保存才会删除。
+
 ## 完整构建与测试
 
 按顺序运行，每一步成功再继续。第一次构建会先准备 `.venv/`，安装 [Python 依赖](requirements.txt)，生成主题、字库索引及天气根证书，构建网页，再用 PlatformIO 编译固件。已有前端依赖时不会重新安装；锁文件变化后应先重新执行上面的安装命令。
@@ -71,7 +73,7 @@ python -X utf8 scripts/flash.py --dry-run
 | 步骤 | 成功标志 | 检查范围 |
 | --- | --- | --- |
 | 构建 | PlatformIO 显示 `SUCCESS`，最后还有 `PASS:` | 16 MiB DIO 引导头、分区、应用镜像、屏幕补丁、引脚、字库及网页资源 |
-| 测试 | 当前为 `8 项测试通过` | 闹钟、蜂鸣器、烧录保护、历史数据、网络天气、OTA、UI、屏幕命令表及许可；烧录使用内存模拟器 |
+| 测试 | 当前为 `15 项测试通过` | 后台总览、闹钟管理与状态同步、蜂鸣器、烧录保护、历史数据、室内传感器、多 Wi-Fi、天气配置与刷新、OTA、界面布局和显示逻辑、屏幕命令表及许可；烧录使用内存模拟器 |
 | 预检 | `四镜像预检通过，未访问串口` | 校验本地四个镜像及报告；不能判断实际硬件是否匹配 |
 
 测试依赖构建生成的 `dist/` 和 Xtensa 编译器。工具链默认放在 `.pio-core/`；若设置了 `PLATFORMIO_CORE_DIR`，构建和测试要使用同一目录。只构建 `web/dist/` 不会更新设备固件。
@@ -123,4 +125,6 @@ python -X utf8 scripts/flash.py --dry-run
 
 [ILI9486 初始化](firmware/include/hardware/ili9486_init.h)移植自 [LovyanGFX 的 Panel_ILI9486](https://github.com/lovyan03/LovyanGFX/blob/6b09d5c3bec906ad1b4b736ef5bb0060f097cdf9/src/lgfx/v1/panel/Panel_ILI948x.hpp)，由 TFT_eSPI 的 commandList 执行，开屏前另设 8 位并口 RGB565。该部分适用 [FreeBSD 许可及原始声明](firmware/licenses/LovyanGFX.txt)，不改授 MIT。源码须保留版权、条件及免责声明，分发固件时须在随附文档或其他材料中一并提供这些声明。
 
-**仅完成离线验证。** 新电源参数和 VCOM 尚未在目标屏幕实测；发布前应检查冷启动、色彩、方向和稳定性，并另行完成其他依赖的许可核查。
+**源码打包。** 仅从已审核的 Git 版本导出源码，保留许可、字库及 `web/.env.example`。不要直接压缩工作目录：`.gitignore` 不会过滤手工打包的备份、设备报告、私钥、本地配置或 `dist/` 旧归档，也不会清除已经提交的内容。
+
+**验证范围。** 离线测试不等于真机验收。新电源参数和 VCOM 尚未完成目标屏幕验收；发布前应检查冷启动、色彩、方向和稳定性，并另行完成其他依赖的许可核查。

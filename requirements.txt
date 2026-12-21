@@ -1,5 +1,5 @@
 # 用法：在工程 .venv 中执行 python -m pip install -r requirements.txt。
 # 一次解析编译与烧录依赖，避免单独升级共享包破坏 PlatformIO 的版本约束。
 platformio==6.1.18
-certifi
+certifi==2026.11.20
 esptool==4.8.1

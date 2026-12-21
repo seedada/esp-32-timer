@@ -202,7 +202,7 @@ function rectStyle(key: string) {
           }"
         >
           <strong class="qr-heading" :style="{ color: palette.textPrimary }">扫码配网</strong>
-          <span class="qr-ssid" :style="{ color: palette.accent }">{{ data.apSsid || 'WeatherClock-A1B2C3' }}</span>
+          <span class="qr-ssid" :style="{ color: palette.accent }">{{ data.apSsid }}</span>
           <span class="qr-step" :style="{ color: palette.textSecondary }">1. 相机扫码连开放热点</span>
           <span class="qr-step" :style="{ color: palette.textSecondary }">2. 访问 http://{{ data.apIp || '192.168.4.1' }}</span>
           <span class="qr-step" :style="{ color: palette.textSecondary }">3. 选择家庭 Wi-Fi 保存</span>

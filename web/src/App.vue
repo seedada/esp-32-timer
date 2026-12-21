@@ -42,13 +42,14 @@ import {
   stopBuzzer,
   testBuzzer,
 } from './services/alarmApi';
-import { DEFAULT_UI_CONFIG, getWeatherPreset } from './services/mockData';
+import { DEFAULT_UI_CONFIG, DEMO_NETWORK, getWeatherPreset } from './services/mockData';
 import type { AlarmConfig, AlarmRuntime, BuzzerPattern } from './types/alarm';
 import { indoorSnapshot } from './utils/indoor';
 import type { SystemInfo } from './types/device';
 import type {
   NetworkStatus,
   WeatherConfigResponse,
+  WeatherUpdate,
   WeatherProvider,
   WifiRequest,
   WifiScanItem,
@@ -205,7 +206,7 @@ const previewData = computed<ClockPreviewData>(() => {
       ? '已联网 · 天气时钟'
       : '待配网 · 天气时钟';
   const ipText = scenario.value.enabled
-    ? (wifiConnected ? '192.168.1.108' : '192.168.4.1')
+    ? (wifiConnected ? DEMO_NETWORK.ip : '192.168.4.1')
     : (wifiConnected ? (networkStatus.value?.ip || info?.ipAddress || '') : (networkStatus.value?.apIp || '192.168.4.1'));
   const providerNames: Record<WeatherProvider, string> = {
     openmeteo: 'Open-Meteo',
@@ -234,7 +235,7 @@ const previewData = computed<ClockPreviewData>(() => {
     apMode,
     tfMounted,
     showQrOverlay,
-    apSsid: networkStatus.value?.apSsid || 'WeatherClock-A1B2C3',
+    apSsid: networkStatus.value?.apSsid || DEMO_NETWORK.apSsid,
     apIp: networkStatus.value?.apIp || '192.168.4.1',
     weatherValid,
     weatherProviderLabel,
@@ -403,15 +404,7 @@ function startWeatherPoll(prevEpoch: number, prevError: string) {
   weatherPollTimer = window.setTimeout(runStep, 900);
 }
 
-async function handleSaveWeather(payload: {
-  provider: WeatherProvider;
-  cityName: string;
-  latitude: number;
-  longitude: number;
-  amapKey?: string;
-  clearAmapKey?: boolean;
-  mojiUrl?: string;
-}) {
+async function handleSaveWeather(payload: WeatherUpdate) {
   busy.value = true;
   setFeedback('');
   const prevEpoch = weatherData.value?.state.updatedEpoch ?? 0;
@@ -519,6 +512,13 @@ function startBuzzerPoll() {
   buzzerPollTimer = window.setTimeout(step, 1000);
 }
 
+const ringBannerText = computed(() => {
+  const reason = alarmRuntime.value?.reason;
+  if (reason === 'alarm') return '闹钟响铃中';
+  if (reason === 'chime') return '整点报时响铃中';
+  return '蜂鸣器试响中';
+});
+
 let readingAlarm = false;
 /** 响铃可能短于轮询间隔，直接读取设备配置，不靠蜂鸣器推断。无参数，例如切回前台时 refreshAlarm()。 */
 async function refreshAlarm() {
@@ -535,15 +535,8 @@ async function refreshAlarm() {
 }
 watch(activeTab, tab => { if (tab === 'alarm') void refreshAlarm(); });
 
-const ringBannerText = computed(() => {
-  if (alarmBusy.value) return;
-  const reason = alarmRuntime.value?.reason;
-  if (reason === 'alarm') return '闹钟响铃中';
-  if (reason === 'chime') return '整点报时响铃中';
-  return '蜂鸣器试响中';
-});
-
 async function handleSaveAlarm(nextCfg: AlarmConfig) {
+  if (alarmBusy.value) return;
   alarmBusy.value = true;
   alarmFeedback.value = '';
   alarmFeedbackError.value = false;
@@ -661,7 +654,6 @@ async function loadDashboard() {
   isMock.value = infoRes.isMock || uiRes.isMock;
   systemInfo.value = infoRes.data;
   otaStatus.value = await loadOtaStatus(isMock.value).catch(() => null);
-  document.addEventListener('visibilitychange', refreshAlarm);
   await refreshAlarm();
   if (!isMock.value && netRes.connected && (wxRes.state.loading || !wxRes.state.valid)) {
     startWeatherPoll(wxRes.state.updatedEpoch, wxRes.state.lastError);
@@ -669,6 +661,7 @@ async function loadDashboard() {
 }
 
 onMounted(async () => {
+  document.addEventListener('visibilitychange', refreshAlarm);
   await refreshSystemInfoOnly();
   // 重连计时不能依赖已冻结的运行时间。初始化失败时不受当前标签页限制。
   let seconds = 0;
@@ -692,7 +685,6 @@ onMounted(async () => {
     if (otaStatus.value?.pendingVerify && otaStatus.value.confirmRemainingSec > 0) {
       otaStatus.value.confirmRemainingSec -= 1;
       if (otaStatus.value.confirmRemainingSec === 0) {
-  document.removeEventListener('visibilitychange', refreshAlarm);
         refreshOtaOnly();
       }
     }
@@ -700,6 +692,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', refreshAlarm);
   if (tickTimer !== null) window.clearInterval(tickTimer);
   stopWeatherPoll();
   stopBuzzerPoll();
@@ -742,8 +735,6 @@ onUnmounted(() => {
     </div>
 
     <OverviewView
-      :offline="offline"
-      :demo="isMock"
       v-else-if="activeTab === 'overview'"
       :preview-data="previewData"
       :system-info="systemInfo"
@@ -751,6 +742,8 @@ onUnmounted(() => {
       :runtime="runtime"
       :applied-brightness="appliedBrightness"
       :busy="appearanceLocked"
+      :offline="offline"
+      :demo="isMock"
       @quick-mode="handleQuickMode"
       @preview-device="handleDevicePreview"
       @goto-appearance="activeTab = 'appearance'"
@@ -789,6 +782,13 @@ onUnmounted(() => {
       @refresh="handleRefreshWeather"
       @save-ca="handleSaveCa"
     />
+
+    <HistoryView
+      v-else-if="activeTab === 'history'"
+      :is-mock="isMock"
+      @status-changed="refreshSystemInfoOnly"
+    />
+
     <AlarmBuzzerCard
       v-else-if="activeTab === 'alarm'"
       :config="alarmConfig"
@@ -800,13 +800,6 @@ onUnmounted(() => {
       @test-beep="handleTestBeep"
       @stop-beep="handleStopBeep"
     />
-
-    <HistoryView
-      v-else-if="activeTab === 'history'"
-      :is-mock="isMock"
-      @status-changed="refreshSystemInfoOnly"
-    />
-
     <DeviceView
       v-else
       :info="systemInfo"

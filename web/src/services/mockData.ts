@@ -6,6 +6,14 @@ import { UI_DEFAULTS } from '../generated/uiTokens';
 import type { SystemInfo } from '../types/device';
 import type { ForecastItem, UiConfig, WeatherIconId } from '../types/ui';
 
+/** 仅供预览：联网用文档保留地址，配网热点沿用六位后缀格式，例如用 apSsid 生成二维码。 */
+export const DEMO_NETWORK = {
+  ip: '192.0.2.100',
+  apSsid: 'WeatherClock-000000',
+  ssid: 'Demo-WiFi',
+  guest: 'Demo-Guest',
+} as const;
+
 export const MOCK_SYSTEM_INFO: SystemInfo = {
   firmwareVersion: __FIRMWARE_VERSION__,
   buildTime: '本地模拟预览',
@@ -17,7 +25,7 @@ export const MOCK_SYSTEM_INFO: SystemInfo = {
   cpuMHz: 240,
   wifiConnected: true,
   wifiRssi: -52,
-  ipAddress: '192.168.4.1',
+  ipAddress: DEMO_NETWORK.ip,
   storage: {
     plan: 'Plan B 16MB (2x4MB App + 7.94MB LittleFS)',
     flashBytes: 16 * 1024 * 1024,

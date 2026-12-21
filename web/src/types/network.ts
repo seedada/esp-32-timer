@@ -49,9 +49,17 @@ export interface WeatherConfig {
   longitude: number;
   hasAmapKey: boolean;
   amapKeyMask: string;
-  mojiUrl: string;
+  hasMojiUrl: boolean;
   hasCustomCa: boolean;
   builtinRootCaCount: number;
+}
+
+/** 地址只用于写入；例如切换天气源时省略 mojiUrl，删除时传 clearMojiUrl: true。 */
+export interface WeatherUpdate extends Pick<WeatherConfig, 'provider' | 'cityName' | 'latitude' | 'longitude'> {
+  amapKey?: string;
+  clearAmapKey?: boolean;
+  mojiUrl?: string;
+  clearMojiUrl?: boolean;
 }
 
 export interface WeatherForecastState {
