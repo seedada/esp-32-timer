@@ -248,7 +248,7 @@ function handlePointer(event: MouseEvent | TouchEvent) {
 }
 
 .plot-bg {
-  fill: rgba(255, 255, 255, 0.72);
+  fill: var(--bg-canvas);
 }
 
 .axis-txt {

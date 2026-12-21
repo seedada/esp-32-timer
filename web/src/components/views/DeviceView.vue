@@ -4,20 +4,13 @@
  * 参数：info 来自 GET /api/system/info 的硬件状态对象。
  */
 import type { OtaStatus } from '../../services/otaApi';
-import type { AlarmConfig, AlarmRuntime, BuzzerPattern } from '../../types/alarm';
 import type { SystemInfo } from '../../types/device';
 import { formatUptimeClock } from '../../utils/appearance';
-import AlarmBuzzerCard from '../device/AlarmBuzzerCard.vue';
 import OtaCard from '../device/OtaCard.vue';
 
 defineProps<{
   info: SystemInfo | null;
   otaStatus: OtaStatus | null;
-  alarmConfig: AlarmConfig | null;
-  alarmRuntime: AlarmRuntime | null;
-  alarmBusy: boolean;
-  alarmFeedback: string;
-  alarmFeedbackError: boolean;
   isMock: boolean;
 }>();
 
@@ -25,9 +18,6 @@ const emit = defineEmits<{
   'refresh-ota': [];
   'confirm-ota': [];
   'rollback-ota': [];
-  'save-alarm': [cfg: AlarmConfig];
-  'test-beep': [pattern: BuzzerPattern];
-  'stop-beep': [];
 }>();
 
 function formatKb(bytes: number): string {
@@ -175,19 +165,6 @@ const dhtLabels = {
   </article>
 
   <section class="ota-section">
-    <AlarmBuzzerCard
-      :config="alarmConfig"
-      :runtime="alarmRuntime"
-      :busy="alarmBusy"
-      :feedback-text="alarmFeedback"
-      :feedback-error="alarmFeedbackError"
-      @save="emit('save-alarm', $event)"
-      @test-beep="emit('test-beep', $event)"
-      @stop-beep="emit('stop-beep')"
-    />
-  </section>
-
-  <section class="ota-section">
     <OtaCard
       :status="otaStatus"
       :is-mock="isMock"
@@ -201,12 +178,8 @@ const dhtLabels = {
 <style scoped>
 .device-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 18px;
-}
-
-.ota-section {
-  margin-top: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  gap: 16px;
 }
 
 .mono-pill {

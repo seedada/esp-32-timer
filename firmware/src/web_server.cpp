@@ -1,4 +1,5 @@
 #include "web_server.h"
+#include "cpu_monitor.h"
 #include "hardware/board_pins.h"
 #include "net/weather_root_cas_generated.h"
 #include "ui/ui_schedule.h"
@@ -27,6 +28,7 @@ ClockWebServer::ClockWebServer(HardwareManager& hardware,
 void ClockWebServer::begin() {
   if (started_) return;
 
+  startCpuMonitor();
   server_.on("/api/system/info", HTTP_GET, [this]() { sendSystemInfo(); });
   server_.on("/api/ui/config", HTTP_GET, [this]() { sendUiConfig(); });
   server_.on("/api/ui/config", HTTP_POST, [this]() { handleUpdateUiConfig(); });
@@ -727,7 +729,7 @@ String ClockWebServer::buildAlarmConfigJson(const char* extraError) const {
   cfgObj["chimeStartHour"] = cfg.chimeStartHour;
   cfgObj["chimeEndHour"] = cfg.chimeEndHour;
   JsonArray list = cfgObj.createNestedArray("alarms");
-  for (size_t i = 0; i < clock_alarm::kMaxAlarms; ++i) {
+  for (size_t i = 0; i < cfg.alarmCount; ++i) {
     JsonObject item = list.createNestedObject();
     item["enabled"] = cfg.alarms[i].enabled;
     item["hour"] = cfg.alarms[i].hour;
@@ -787,20 +789,23 @@ void ClockWebServer::handleUpdateAlarmConfig() {
       server_.send(400, "application/json; charset=utf-8", buildAlarmConfigJson("invalid_alarms"));
       return;
     }
-    for (size_t i = 0; i < arr.size(); ++i) {
+    // 省略 alarms 表示只改报时；传入 [] 则清空，不能继承旧槽位的字段。
+    next.alarmCount = static_cast<uint8_t>(arr.size());
+    for (size_t i = 0; i < next.alarmCount; ++i) {
       JsonObject obj = arr[i].as<JsonObject>();
-      if (obj.isNull()) {
+      if (obj.isNull() || !obj["enabled"].is<bool>() || !obj["hour"].is<int>() ||
+          !obj["minute"].is<int>() || !obj["daysMask"].is<int>()) {
         server_.send(400, "application/json; charset=utf-8", buildAlarmConfigJson("invalid_alarm_item"));
         return;
       }
-      int hour = obj.containsKey("hour") ? obj["hour"].as<int>() : next.alarms[i].hour;
-      int minute = obj.containsKey("minute") ? obj["minute"].as<int>() : next.alarms[i].minute;
-      int mask = obj.containsKey("daysMask") ? obj["daysMask"].as<int>() : next.alarms[i].daysMask;
+      int hour = obj["hour"].as<int>();
+      int minute = obj["minute"].as<int>();
+      int mask = obj["daysMask"].as<int>();
       if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || mask < 0 || mask > 127) {
         server_.send(400, "application/json; charset=utf-8", buildAlarmConfigJson("invalid_alarm_range"));
         return;
       }
-      if (obj.containsKey("enabled")) next.alarms[i].enabled = obj["enabled"].as<bool>();
+      next.alarms[i].enabled = obj["enabled"].as<bool>();
       next.alarms[i].hour = static_cast<uint8_t>(hour);
       next.alarms[i].minute = static_cast<uint8_t>(minute);
       next.alarms[i].daysMask = static_cast<uint8_t>(mask);
@@ -822,10 +827,18 @@ void ClockWebServer::sendSystemInfo() {
   doc["uptimeSeconds"] = uint32_t(millis() / 1000UL);
   doc["freeHeapBytes"] = ESP.getFreeHeap();
   doc["freeMaxAllocBytes"] = ESP.getMaxAllocHeap();
-  doc["wifiConnected"] = network_.isConnected();
-  doc["ipAddress"] = network_.isConnected() ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  const bool connected = network_.isConnected();
+  doc["wifiConnected"] = connected;
+  if (connected) doc["wifiRssi"] = WiFi.RSSI();
+  else doc["wifiRssi"] = nullptr;
+  doc["ipAddress"] = connected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
 
   JsonObject storage = doc.createNestedObject("storage");
+  const int load = cpuLoadPercent();
+  if (load >= 0) doc["cpuLoadPct"] = load;
+  else doc["cpuLoadPct"] = nullptr;
+  doc["cpuMHz"] = ESP.getCpuFreqMHz();
+  doc["heapBytes"] = ESP.getHeapSize();
   storage["plan"] = "Plan B 16MB (2x4MB App + 7.94MB LittleFS)";
   storage["flashBytes"] = ESP.getFlashChipSize();
   storage["littlefsReady"] = hardware_.littleFs().ready;
@@ -905,3 +918,8 @@ void ClockWebServer::sendSystemInfo() {
   serializeJson(doc, body);
   server_.send(200, "application/json; charset=utf-8", body);
 }
+  // 文件名和扫描结果长度不定；不能把截断的状态当成有效采样。
+  if (doc.overflowed()) {
+    server_.send(500, "application/json", "{\"error\":\"system_info_overflow\"}");
+    return;
+  }

@@ -35,7 +35,7 @@ class AlarmService {
 
  private:
   void loadConfig();
-  bool saveConfig() const;
+  bool saveConfig(const AlarmConfig& cfg) const;
   LocalClockTime readLocalClock() const;
 
   HardwareManager* hardware_ = nullptr;

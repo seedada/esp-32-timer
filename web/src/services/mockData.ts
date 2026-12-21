@@ -12,7 +12,11 @@ export const MOCK_SYSTEM_INFO: SystemInfo = {
   chipModel: 'ESP32-D0WD',
   uptimeSeconds: 1842,
   freeHeapBytes: 190464,
-  wifiConnected: false,
+  heapBytes: 327680,
+  cpuLoadPct: 14,
+  cpuMHz: 240,
+  wifiConnected: true,
+  wifiRssi: -52,
   ipAddress: '192.168.4.1',
   storage: {
     plan: 'Plan B 16MB (2x4MB App + 7.94MB LittleFS)',

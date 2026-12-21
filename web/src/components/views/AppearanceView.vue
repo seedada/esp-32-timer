@@ -266,7 +266,8 @@ function setMode(appearanceMode: AppearanceMode) {
 }
 
 @media (min-width: 861px) {
-  .sticky-preview {
+  .preview-col {
+    order: 1;
     position: sticky;
     top: 20px;
   }
@@ -382,7 +383,7 @@ function setMode(appearanceMode: AppearanceMode) {
   height: 26px;
   border-radius: 999px;
   border: none;
-  background: #cbd5e1;
+  background: #465f84;
   padding: 3px;
   cursor: pointer;
   position: relative;
@@ -391,7 +392,7 @@ function setMode(appearanceMode: AppearanceMode) {
 }
 
 .toggle.on {
-  background: var(--accent);
+  background: #226be0;
 }
 
 .toggle-knob {

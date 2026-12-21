@@ -64,6 +64,11 @@ export interface SystemInfo {
   buildTime: string;
   chipModel: string;
   uptimeSeconds: number;
+  // 旧固件缺少采样字段；新固件预热或未连接路由器时返回 null。
+  cpuLoadPct?: number | null;
+  cpuMHz?: number;
+  heapBytes?: number;
+  wifiRssi?: number | null;
   freeHeapBytes: number;
   freeMaxAllocBytes?: number;
   wifiConnected: boolean;

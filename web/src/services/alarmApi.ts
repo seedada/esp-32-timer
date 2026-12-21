@@ -13,13 +13,7 @@ const MOCK_ALARM_STATE: AlarmConfigResponse = {
     chimeEnabled: false,
     chimeStartHour: 8,
     chimeEndHour: 22,
-    alarms: [
-      { enabled: false, hour: 7, minute: 30, daysMask: 0x1f },
-      { enabled: false, hour: 8, minute: 0, daysMask: 0 },
-      { enabled: false, hour: 12, minute: 0, daysMask: 0 },
-      { enabled: false, hour: 18, minute: 0, daysMask: 0 },
-      { enabled: false, hour: 22, minute: 0, daysMask: 0 },
-    ],
+    alarms: [],
   },
   runtime: {
     timeSynced: true,
@@ -56,13 +50,15 @@ export async function loadAlarmConfig(isMock: boolean): Promise<AlarmConfigRespo
 }
 
 export async function saveAlarmConfig(
-  cfg: AlarmConfig,
+  cfg: Partial<AlarmConfig>,
   isMock: boolean,
 ): Promise<AlarmConfigResponse> {
   if (isMock) {
+    // 与固件一致：例如 {chimeEnabled:true} 不能覆盖刚响完的闹钟，[] 才表示清空。
     MOCK_ALARM_STATE.config = {
+      ...MOCK_ALARM_STATE.config,
       ...cfg,
-      alarms: cfg.alarms.map((a) => ({ ...a })),
+      alarms: (cfg.alarms ?? MOCK_ALARM_STATE.config.alarms).map((a) => ({ ...a })),
     };
     return cloneMock();
   }

@@ -18,6 +18,8 @@ import {
 
 const props = defineProps<{
   network: NetworkStatus | null;
+  // 两个入口共用组件，切换时不丢失尚未提交的城市和网络草稿。
+  weatherTab: boolean;
   weather: WeatherConfigResponse | null;
   busy: boolean;
   scanResults: WifiScanItem[];
@@ -264,7 +266,7 @@ async function submitWeather() {
 <template>
   <section class="net-grid">
     <!-- Wi-Fi 配网与开放热点二维码 -->
-    <article class="card">
+    <article v-if="!weatherTab" class="card">
       <div class="card-head">
         <div>
           <h2 class="card-title">Wi-Fi 与扫码配网</h2>
@@ -353,7 +355,7 @@ async function submitWeather() {
     </article>
 
     <!-- 多源天气设置 -->
-    <article class="card">
+    <article v-else class="card">
       <div class="card-head">
         <div>
           <h2 class="card-title">多源天气服务</h2>
@@ -518,7 +520,7 @@ async function submitWeather() {
     </article>
 
     <!-- HTTPS 根证书防护（默认折叠保持清爽） -->
-    <article class="card full-span">
+    <article v-if="weatherTab" class="card">
       <div class="card-head">
         <div>
           <h2 class="card-title">HTTPS 根证书保护</h2>
@@ -573,7 +575,8 @@ async function submitWeather() {
 <style scoped>
 .net-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  align-items: start;
   gap: 18px;
 }
 
@@ -639,6 +642,10 @@ async function submitWeather() {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+@media(min-width:768px) {
+  .net-grid .form-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .saved-row {padding:10px;background:var(--bg-canvas);border-radius:12px}
 }
 
 .coord-pair {

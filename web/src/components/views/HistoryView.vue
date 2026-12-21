@@ -82,8 +82,8 @@ const activeRows = computed<HistorySamplePoint[]>(() => {
 
 const labels = computed(() => activeRows.value.map((r) => r.time));
 const tempSeries = computed(() => [
-  { name: '室内', color: '#e05a47', values: activeRows.value.map((r) => r.indoorC) },
-  { name: '室外', color: '#1d6ef2', values: activeRows.value.map((r) => r.outdoorC) },
+  { name: '室内', color: '#ff997e', values: activeRows.value.map((r) => r.indoorC) },
+  { name: '室外', color: '#58afff', values: activeRows.value.map((r) => r.outdoorC) },
 ]);
 const humSeries = computed(() => [
   { name: '室外湿度', color: '#0f9d8a', values: activeRows.value.map((r) => r.outdoorHum) },
@@ -570,9 +570,14 @@ onMounted(handleRefreshAll);
 }
 
 .charts-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 16px;
+}
+.charts-stack > :first-child {grid-column:1/-1}
+@media (min-width: 960px) {
+  .history-stack {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .notice-pill,.history-stack article:nth-of-type(n+3) {grid-column:1/-1}
 }
 
 .seg {

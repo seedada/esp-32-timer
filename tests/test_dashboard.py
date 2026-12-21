@@ -8,7 +8,8 @@ def test_dashboard():
     subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e', r'''
 import { readFileSync } from 'node:fs';
 import { parse } from 'vue/compiler-sfc';
-import { ref, computed } from 'vue';
+import { ref, computed, watch, reactive } from 'vue';
+import * as alarms from './src/services/alarmApi.ts';
 import ts from 'typescript';
 import assert from 'node:assert/strict';
 import * as indoor from './src/utils/indoor.ts';
@@ -23,11 +24,11 @@ function setup(file, bindings, names) {
 }
 
 // 每个用例单独挂载，避免上一轮的配置、失败次数或未完成请求影响下一轮。
-async function dashboard(initFails) {
+async function dashboard(initFails, services = {}) {
   let mount, tick, down = false, uptime = 80;
   const writes = [];
   const app = setup('App.vue', {
-    onMounted: fn => mount = fn, onUnmounted: () => {}, document:{hidden:false},
+    watch, onMounted: fn => mount = fn, onUnmounted: () => {}, document:{hidden:false,addEventListener(){}},
     window:{setInterval: fn => {tick = fn; return 1}}, otaUploading:false,
     DEFAULT_UI_CONFIG:{brightness:50}, shouldUseScenarioToolbar:()=>false,
     loadSystemInfo: async () => {
@@ -42,7 +43,8 @@ async function dashboard(initFails) {
     loadOtaStatus:async()=>null, loadAlarmConfig:async()=>null,
     saveUiConfig:async config=>{writes.push(config);return {data:{config,runtime:{}}}},
     sendUiPreview:async()=>{writes.push('preview');return {data:{runtime:{}}}},
-  }, 'handleQuickMode,handleSaveConfig,handleDevicePreview,systemInfo,errorMessage,liveUptimeOffset,offline:typeof offline === "undefined" ? null : offline');
+    ...services,
+  }, 'activeTab,alarmConfig,handleSaveAlarm,handleQuickMode,handleSaveConfig,handleDevicePreview,systemInfo,errorMessage,liveUptimeOffset,offline:typeof offline === "undefined" ? null : offline');
   await mount();
   return {app,writes, fail:()=>down=true, recover:()=>{down=initFails=false;uptime=100},
     async poll(){for(let i=0;i<3;i++) tick(); await new Promise(setImmediate)}};
@@ -89,9 +91,61 @@ await check('预览与实体屏单精度舍入一致，原始气压不变',async
     assert.equal(data.indoorPressureKpa,p);
   }
 });
+// fire() 只改模拟设备，不触碰页面副本；例如先 fire() 再 poll() 模拟错过整段响铃。
+const cfg=(await alarms.loadAlarmConfig(true)).config;
+cfg.alarms=[{hour:7,minute:30,enabled:true,daysMask:0},{hour:8,minute:0,enabled:true,daysMask:31}];
+const fire=()=>alarms.saveAlarmConfig({...cfg,alarms:[{...cfg.alarms[0],enabled:false},cfg.alarms[1]]},true);
+async function alarmPage(){
+  await alarms.saveAlarmConfig(cfg,true);
+  const d=await dashboard(false,{...alarms,loadSystemInfo:async()=>({data:{},isMock:true})});
+  d.app.activeTab.value='alarm'; await new Promise(setImmediate);
+  return d;
+}
+await check('长开页面错过响铃仍同步，重复项不受影响',async()=>{
+  const d=await alarmPage();
+  await fire(); await d.poll();
+  assert.deepEqual(d.app.alarmConfig.value.alarms.map(a=>a.enabled),[false,true]);
+});
+await check('两次轮询之间保存报时不应重启已响闹钟',async()=>{
+  const d=await alarmPage(); await fire();
+  await d.app.handleSaveAlarm({...d.app.alarmConfig.value,chimeEnabled:true});
+  assert.equal((await alarms.loadAlarmConfig(true)).config.alarms[0].enabled,false);
+});
+await check('提交旧列表时先同步，重试保存不再开启已响记录',async()=>{
+  const d=await alarmPage(); await fire();
+  const removeLast=()=>d.app.handleSaveAlarm({...d.app.alarmConfig.value,alarms:d.app.alarmConfig.value.alarms.slice(0,1)});
+  await removeLast();
+  assert.deepEqual(d.app.alarmConfig.value.alarms.map(a=>a.enabled),[false,true]);
+  await removeLast();
+  assert.deepEqual((await alarms.loadAlarmConfig(true)).config.alarms.map(a=>a.enabled),[false]);
+});
+await check('后台暂停、回到前台立即同步，慢响应不能覆盖保存',async()=>{
+  let visible,release,slow=false;
+  const document={hidden:false,addEventListener:(name,fn)=>{if(name==='visibilitychange') visible=fn}};
+  await alarms.saveAlarmConfig(cfg,true);
+  const d=await dashboard(false,{...alarms,document,loadSystemInfo:async()=>({data:{},isMock:true}),
+    async loadAlarmConfig(mock){const snapshot=await alarms.loadAlarmConfig(mock);
+      if(slow) await new Promise(resolve=>release=resolve); return snapshot;}});
+  document.hidden=true; await fire(); await d.poll();
+  assert.equal(d.app.alarmConfig.value.alarms[0].enabled,true);
+  document.hidden=false; await visible();
+  assert.equal(d.app.alarmConfig.value.alarms[0].enabled,false);
+  slow=true; const pending=visible(); await new Promise(setImmediate);
+  await d.app.handleSaveAlarm({...d.app.alarmConfig.value,chimeEnabled:true});
+  release(); await pending; assert.equal(d.app.alarmConfig.value.chimeEnabled,true);
+});
+await check('编辑中触发只同步开关，保留草稿和弹窗',async()=>{
+  const props=reactive({config:structuredClone(cfg),busy:false});
+  const view=setup('components/device/AlarmBuzzerCard.vue',{watch,defineProps:()=>props,defineEmits:()=>()=>{}},'edit,dialog,time,enabled');
+  let open=false;
+  view.dialog.value={showModal(){open=true},close(){open=false}};
+  view.edit(0); view.time.value='09:15';
+  props.config=(await fire()).config; await new Promise(setImmediate);
+  assert.equal(open,true); assert.equal(view.time.value,'09:15'); assert.equal(view.enabled.value,false);
+});
 assert.equal(failures.length,0,failures.join('\n'));
 '''], cwd=Path(__file__).resolve().parents[1] / 'web', check=True)
-    print('PASS: 后台配置保护、离线恢复与气压预览')
+    print('PASS: 后台配置保护、离线恢复、气压预览与一次性闹钟同步（轮询、前台恢复、保存竞争、编辑草稿）')
 
 
 if __name__ == '__main__':

@@ -1,23 +1,21 @@
-/*
- * 功能：手机端现代管理后台基础视觉系统。
- * 设计约束：以柔和浅色画布、纯白圆角卡片与留白区分层次，不使用装饰性横线分隔区块。
- */
+/* 管理页独立配色；例如 --accent 用于链接，不影响设备预览中的昼夜色板。 */
 :root {
-  color-scheme: light;
-  --bg-canvas: #f4f6f9;
-  --bg-card: #ffffff;
-  --bg-chip: #eef2f7;
-  --text-primary: #141c24;
-  --text-secondary: #5c6b7a;
-  --accent: #1d6ef2;
-  --accent-soft: #e8f1ff;
-  --ok-bg: #e7f6ee;
-  --ok-text: #157347;
-  --warn-bg: #fff4e5;
-  --warn-text: #9a5b13;
-  --radius-lg: 20px;
-  --radius-md: 14px;
-  --shadow-card: 0 4px 20px rgba(15, 23, 42, 0.05);
+  color-scheme: dark;
+  --bg-canvas: #091b37;
+  --bg-card: #10264ad9;
+  --bg-chip: #193967;
+  --text-primary: #f4f8ff;
+  --text-secondary: #aec4e5;
+  --accent: #80baff;
+  --accent-soft: #1b4685;
+  --ok-bg: #0b4548;
+  --ok-text: #56ebc6;
+  --warn-bg: #493448;
+  --warn-text: #ffca97;
+  --radius-lg: 16px;
+  --radius-md: 12px;
+  --shadow-card: inset 0 1px 0 #8cc4ff22, 0 10px 28px #010a1b33;
+  accent-color: var(--accent);
 }
 
 * {
@@ -27,7 +25,8 @@
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  background: var(--bg-canvas);
+  background: radial-gradient(ellipse at 64% 10%, #10346a, transparent 65%) fixed, #050f23;
+  min-height: 100vh;
   color: var(--text-primary);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -39,15 +38,25 @@ input {
 }
 
 .shell {
-  max-width: 1060px;
+  max-width: 1380px;
   margin: 0 auto;
-  padding: 24px 16px 48px;
+  padding: 24px 3vw 48px;
   display: flex;
   flex-direction: column;
   gap: 20px;
 }
 
+.shell > *, .card, .field-box, input, select { min-width: 0 }
+.shell .card:not(.region) { background: linear-gradient(125deg,#23549555,transparent),var(--bg-card) }
+.shell h1::before {content:'◷';color:#56baff;margin-right:10px;font-size:30px;vertical-align:middle}
+@media (min-width: 1050px) {
+  .shell {display:grid;grid-template-columns:150px minmax(0,1fr);align-content:start}
+  .shell > :not(nav) {grid-column:2}
+  .shell > header.topbar {grid-column:1/-1}
+}
 @media (max-width: 767px) {
+  .shell h1 {font-size:17px}
+  .shell .card:not(.region,.meter) {padding:16px}
   .shell {
     padding: 18px 14px calc(92px + env(safe-area-inset-bottom, 0px));
     gap: 16px;
@@ -175,13 +184,25 @@ input {
 }
 
 .primary-btn {
-  background: var(--accent);
-  color: #ffffff;
+  background: #226be0;
+  color: white;
 }
 
 .soft-btn {
-  background: var(--bg-canvas);
-  color: var(--text-primary);
+  background: #1a4076;
+  color: #b8dafe;
+}
+
+:is(.primary-btn,.soft-btn):hover:not(:disabled) {filter:brightness(1.2)}
+:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+option {background:var(--bg-canvas)}
+::placeholder {color:#8da7cb}
+.shell .card .seg-btn.active {background:#226be0;color:white}
+.shell .card-title {font-size:18px}
+.shell .badge {max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.shell .card-head {
+  flex-wrap:wrap;
+  align-items:center;
 }
 
 .primary-btn:disabled,

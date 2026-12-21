@@ -20,7 +20,7 @@ export type WeatherIconId =
   | 'fog'
   | 'windy';
 
-export type AdminTabId = 'overview' | 'appearance' | 'network' | 'history' | 'device';
+export type AdminTabId = 'overview' | 'appearance' | 'network' | 'weather' | 'history' | 'alarm' | 'device';
 
 export interface UiConfig {
   appearanceMode: AppearanceMode;

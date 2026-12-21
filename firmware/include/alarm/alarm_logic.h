@@ -28,13 +28,9 @@ struct AlarmConfig {
   bool chimeEnabled = false;
   uint8_t chimeStartHour = kDefaultChimeStartHour;
   uint8_t chimeEndHour = kDefaultChimeEndHour;
-  AlarmItem alarms[kMaxAlarms]{
-      {false, 7U, 30U, kWorkdaysMask},
-      {false, 8U, 0U, 0U},
-      {false, 12U, 0U, 0U},
-      {false, 18U, 0U, 0U},
-      {false, 22U, 0U, 0U},
-  };
+  // 禁用和删除含义不同，只有前 alarmCount 项属于用户列表。
+  uint8_t alarmCount = 0;
+  AlarmItem alarms[kMaxAlarms]{};
 };
 
 struct LocalClockTime {
@@ -86,22 +82,79 @@ constexpr uint32_t makeHourKey(const LocalClockTime& now) {
          1UL;
 }
 
-inline bool isValidItem(const AlarmItem& item) {
+constexpr bool isValidItem(const AlarmItem& item) {
   return item.hour <= 23U && item.minute <= 59U && (item.daysMask & ~kAllDaysMask) == 0U;
 }
 
-inline bool isValidConfig(const AlarmConfig& cfg) {
-  if (cfg.chimeStartHour > 23U || cfg.chimeEndHour > 23U) return false;
-  for (size_t i = 0; i < kMaxAlarms; ++i) {
+// 固件使用 C++11，离线测试用 C++14 在编译期执行含循环的配置读写。
+#if __cplusplus >= 201402L
+#define CLOCK_ALARM_CONSTEXPR constexpr
+#else
+#define CLOCK_ALARM_CONSTEXPR inline
+#endif
+
+CLOCK_ALARM_CONSTEXPR bool isValidConfig(const AlarmConfig& cfg) {
+  if (cfg.alarmCount > kMaxAlarms || cfg.chimeStartHour > 23U || cfg.chimeEndHour > 23U) return false;
+  for (size_t i = 0; i < cfg.alarmCount; ++i) {
     if (!isValidItem(cfg.alarms[i])) return false;
   }
   return true;
 }
 
+/**
+ * 旧版把全部预设都写进 NVS，只有对照原槽位才能辨认未改动的禁用项。
+ * 例如 importLegacyAlarm(cfg, 1, prefs.getUInt("a1", UINT32_MAX))，按原顺序追加到 cfg。
+ */
+CLOCK_ALARM_CONSTEXPR void importLegacyAlarm(AlarmConfig& cfg, size_t slot, uint32_t packed) {
+  constexpr uint32_t presets[] = {0x1F1E0700U, 0x00000800U, 0x00000C00U, 0x00001200U, 0x00001600U};
+  if (slot >= 5 || cfg.alarmCount >= kMaxAlarms || packed == UINT32_MAX || packed == presets[slot]) return;
+  cfg.alarms[cfg.alarmCount++] = {(packed & 1U) != 0, static_cast<uint8_t>(packed >> 8),
+                                 static_cast<uint8_t>(packed >> 16), static_cast<uint8_t>(packed >> 24)};
+}
+
+// 用明确的字节布局保存报时和列表，避免直接持久化 bool 及结构体填充字节。
+struct StoredConfig {
+  uint8_t chimeEnabled, startHour, endHour, count;
+  uint8_t alarms[kMaxAlarms][4];
+};
+
+/** 例如 encodeConfig(cfg) 只编码 cfg 中已创建的条目，缩短列表时不保留尾部数据。 */
+CLOCK_ALARM_CONSTEXPR StoredConfig encodeConfig(const AlarmConfig& cfg) {
+  StoredConfig stored{cfg.chimeEnabled, cfg.chimeStartHour, cfg.chimeEndHour, cfg.alarmCount, {}};
+  for (size_t i = 0; i < cfg.alarmCount; ++i) {
+    const AlarmItem& item = cfg.alarms[i];
+    stored.alarms[i][0] = item.enabled;
+    stored.alarms[i][1] = item.hour;
+    stored.alarms[i][2] = item.minute;
+    stored.alarms[i][3] = item.daysMask;
+  }
+  return stored;
+}
+
+/** 例如 decodeConfig(stored, cfg) 仅在整份 NVS 数据合法时替换 cfg，避免部分闹钟误响。 */
+CLOCK_ALARM_CONSTEXPR bool decodeConfig(const StoredConfig& stored, AlarmConfig& cfg) {
+  if (stored.count > kMaxAlarms || stored.chimeEnabled > 1) return false;
+  AlarmConfig next;
+  next.chimeEnabled = stored.chimeEnabled != 0;
+  next.chimeStartHour = stored.startHour;
+  next.chimeEndHour = stored.endHour;
+  next.alarmCount = stored.count;
+  for (size_t i = 0; i < stored.count; ++i) {
+    const uint8_t* item = stored.alarms[i];
+    if (item[0] > 1) return false;
+    next.alarms[i] = {item[0] != 0, item[1], item[2], item[3]};
+  }
+  if (!isValidConfig(next)) return false;
+  cfg = next;
+  return true;
+}
+
+#undef CLOCK_ALARM_CONSTEXPR
+
 inline void sanitizeConfig(AlarmConfig& cfg) {
   if (cfg.chimeStartHour > 23U) cfg.chimeStartHour = kDefaultChimeStartHour;
   if (cfg.chimeEndHour > 23U) cfg.chimeEndHour = kDefaultChimeEndHour;
-  for (size_t i = 0; i < kMaxAlarms; ++i) {
+  for (size_t i = 0; i < cfg.alarmCount; ++i) {
     if (cfg.alarms[i].hour > 23U) cfg.alarms[i].hour = 8U;
     if (cfg.alarms[i].minute > 59U) cfg.alarms[i].minute = 0U;
     cfg.alarms[i].daysMask &= kAllDaysMask;
@@ -134,7 +187,7 @@ inline EvalResult evaluateTick(const AlarmConfig& cfg,
 
   if (now.second <= kTriggerSecondWindow && minuteKey != tracker.lastAlarmMinuteKey) {
     bool anyAlarm = false;
-    for (size_t i = 0; i < kMaxAlarms; ++i) {
+    for (size_t i = 0; i < cfg.alarmCount; ++i) {
       if (alarmMatches(cfg.alarms[i], now)) {
         anyAlarm = true;
         if (cfg.alarms[i].daysMask == 0U) {

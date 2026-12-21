@@ -2,9 +2,10 @@
 /**
  * 功能：管理后台入口，协调设备状态、外观配置、扫码配网/NTP/天气服务与实时 480x320 预览。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import NavBar from './components/layout/NavBar.vue';
 import PreviewToolbar from './components/preview/PreviewToolbar.vue';
+import AlarmBuzzerCard from './components/device/AlarmBuzzerCard.vue';
 import AppearanceView from './components/views/AppearanceView.vue';
 import DeviceView from './components/views/DeviceView.vue';
 import HistoryView from './components/views/HistoryView.vue';
@@ -518,7 +519,24 @@ function startBuzzerPoll() {
   buzzerPollTimer = window.setTimeout(step, 1000);
 }
 
+let readingAlarm = false;
+/** 响铃可能短于轮询间隔，直接读取设备配置，不靠蜂鸣器推断。无参数，例如切回前台时 refreshAlarm()。 */
+async function refreshAlarm() {
+  if (!systemInfo.value || readingAlarm || alarmBusy.value || otaUploading || document.hidden) return;
+  const previous = alarmConfig.value;
+  readingAlarm = true;
+  const res = await loadAlarmConfig(isMock.value).catch(() => null);
+  readingAlarm = false;
+  // 保存会替换配置引用，迟到的旧请求不能撤销刚保存的更改。
+  if (!res || alarmBusy.value || previous !== alarmConfig.value || otaUploading) return;
+  alarmConfig.value = res.config;
+  alarmRuntime.value = res.runtime;
+  if (res.runtime.ringing && buzzerPollTimer === null) startBuzzerPoll();
+}
+watch(activeTab, tab => { if (tab === 'alarm') void refreshAlarm(); });
+
 const ringBannerText = computed(() => {
+  if (alarmBusy.value) return;
   const reason = alarmRuntime.value?.reason;
   if (reason === 'alarm') return '闹钟响铃中';
   if (reason === 'chime') return '整点报时响铃中';
@@ -530,7 +548,18 @@ async function handleSaveAlarm(nextCfg: AlarmConfig) {
   alarmFeedback.value = '';
   alarmFeedbackError.value = false;
   try {
-    const res = await saveAlarmConfig(nextCfg, isMock.value);
+    // 报时只提交报时字段。列表改动前核对设备快照，不能按旧索引覆盖已触发的记录。
+    const { alarms, ...chime } = nextCfg;
+    const current = alarmConfig.value?.alarms;
+    if (alarms !== current) {
+      const latest = await loadAlarmConfig(isMock.value);
+      if (JSON.stringify(latest.config.alarms) !== JSON.stringify(current)) {
+        alarmConfig.value = latest.config;
+        alarmRuntime.value = latest.runtime;
+        throw Error('闹钟状态已变化，请核对后重试');
+      }
+    }
+    const res = await saveAlarmConfig(alarms === current ? chime : { alarms }, isMock.value);
     alarmConfig.value = res.config;
     alarmRuntime.value = res.runtime;
     alarmFeedback.value = isMock.value ? '已保存（模拟预览）' : '已保存到设备';
@@ -632,12 +661,8 @@ async function loadDashboard() {
   isMock.value = infoRes.isMock || uiRes.isMock;
   systemInfo.value = infoRes.data;
   otaStatus.value = await loadOtaStatus(isMock.value).catch(() => null);
-  const alarmRes = await loadAlarmConfig(isMock.value).catch(() => null);
-  if (alarmRes) {
-    alarmConfig.value = alarmRes.config;
-    alarmRuntime.value = alarmRes.runtime;
-    if (alarmRes.runtime.ringing) startBuzzerPoll();
-  }
+  document.addEventListener('visibilitychange', refreshAlarm);
+  await refreshAlarm();
   if (!isMock.value && netRes.connected && (wxRes.state.loading || !wxRes.state.valid)) {
     startWeatherPoll(wxRes.state.updatedEpoch, wxRes.state.lastError);
   }
@@ -649,8 +674,11 @@ onMounted(async () => {
   let seconds = 0;
   tickTimer = window.setInterval(() => {
     if (systemInfo.value && !offline.value) liveUptimeOffset.value += 1;
-    if (++seconds % 3 === 0 && !isMock.value && !document.hidden && !busy.value && !scanning.value) {
-      void refreshSystemInfoOnly();
+    if (++seconds % 3 === 0 && !document.hidden && !busy.value && !scanning.value) {
+      if (!isMock.value) void refreshSystemInfoOnly();
+      if (activeTab.value === 'alarm' || alarmConfig.value?.alarms.some(a => a.enabled && !a.daysMask)) {
+        void refreshAlarm();
+      }
     }
     if (scenario.value.enabled) {
       scenario.value.second = (scenario.value.second + 1) % 60;
@@ -664,6 +692,7 @@ onMounted(async () => {
     if (otaStatus.value?.pendingVerify && otaStatus.value.confirmRemainingSec > 0) {
       otaStatus.value.confirmRemainingSec -= 1;
       if (otaStatus.value.confirmRemainingSec === 0) {
+  document.removeEventListener('visibilitychange', refreshAlarm);
         refreshOtaOnly();
       }
     }
@@ -682,7 +711,6 @@ onUnmounted(() => {
     <header class="topbar">
       <div class="title-group">
         <h1>天气时钟管理后台</h1>
-        <p class="subtitle">扫码配网 · NTP 校时 · 多源天气 · 浅/深双外观</p>
       </div>
       <div class="header-right">
         <span v-if="isMock" class="badge warn">电脑模拟预览</span>
@@ -714,6 +742,8 @@ onUnmounted(() => {
     </div>
 
     <OverviewView
+      :offline="offline"
+      :demo="isMock"
       v-else-if="activeTab === 'overview'"
       :preview-data="previewData"
       :system-info="systemInfo"
@@ -743,7 +773,8 @@ onUnmounted(() => {
     />
 
     <NetworkWeatherView
-      v-else-if="activeTab === 'network'"
+      v-else-if="activeTab === 'network' || activeTab === 'weather'"
+      :weather-tab="activeTab === 'weather'"
       :network="networkStatus"
       :weather="weatherData"
       :busy="busy"
@@ -758,6 +789,17 @@ onUnmounted(() => {
       @refresh="handleRefreshWeather"
       @save-ca="handleSaveCa"
     />
+    <AlarmBuzzerCard
+      v-else-if="activeTab === 'alarm'"
+      :config="alarmConfig"
+      :runtime="alarmRuntime"
+      :busy="alarmBusy || offline"
+      :feedback-text="alarmFeedback"
+      :feedback-error="alarmFeedbackError"
+      @save="handleSaveAlarm"
+      @test-beep="handleTestBeep"
+      @stop-beep="handleStopBeep"
+    />
 
     <HistoryView
       v-else-if="activeTab === 'history'"
@@ -769,18 +811,10 @@ onUnmounted(() => {
       v-else
       :info="systemInfo"
       :ota-status="otaStatus"
-      :alarm-config="alarmConfig"
-      :alarm-runtime="alarmRuntime"
-      :alarm-busy="alarmBusy"
-      :alarm-feedback="alarmFeedback"
-      :alarm-feedback-error="alarmFeedbackError"
       :is-mock="isMock"
       @refresh-ota="refreshOtaOnly"
       @confirm-ota="handleConfirmOta"
       @rollback-ota="handleRollbackOta"
-      @save-alarm="handleSaveAlarm"
-      @test-beep="handleTestBeep"
-      @stop-beep="handleStopBeep"
     />
 
     <PreviewToolbar v-if="showToolbar && (activeTab === 'overview' || activeTab === 'appearance')" v-model="scenario" />

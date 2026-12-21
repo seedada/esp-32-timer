@@ -25,11 +25,34 @@ def test_alarm_logic_cpp() -> None:
         'static_assert(clock_alarm::isHourInChimeWindow(22, 22, 6) && clock_alarm::isHourInChimeWindow(0, 22, 6) && clock_alarm::isHourInChimeWindow(6, 22, 6), "overnight in");',
         'static_assert(!clock_alarm::isHourInChimeWindow(7, 22, 6) && !clock_alarm::isHourInChimeWindow(21, 22, 6), "overnight out");',
         'static_assert(clock_alarm::isHourInChimeWindow(9, 9, 9) && !clock_alarm::isHourInChimeWindow(10, 9, 9), "single hour");',
+        'using namespace clock_alarm;',
+        'static_assert(AlarmConfig{}.alarmCount == 0, "no presets on first boot");',
+        'constexpr bool migrationAndStorage() {',
+        '  AlarmConfig cfg;',
+        '  const uint32_t old[] = {0x1F1E0700, 0x00000801, 0x00000C00, 0x00051200, 0x00001600};',
+        '  for (size_t i = 0; i < 5; ++i) importLegacyAlarm(cfg, i, old[i]);',
+        '  if (cfg.alarmCount != 2 || !cfg.alarms[0].enabled || cfg.alarms[0].hour != 8 ||',
+        '      cfg.alarms[1].enabled || cfg.alarms[1].minute != 5) return false;',
+        '  cfg.chimeEnabled = true;',
+        '  cfg.alarms[0].enabled = false;',
+        '  AlarmConfig copy;',
+        '  if (!decodeConfig(encodeConfig(cfg), copy) || copy.alarmCount != 2 ||',
+        '      copy.alarms[0].enabled || !copy.chimeEnabled || copy.alarms[1].hour != 18) return false;',
+        '  cfg.alarmCount = 0;',
+        '  if (!decodeConfig(encodeConfig(cfg), copy) || copy.alarmCount != 0) return false;',
+        '  cfg.alarmCount = 5;',
+        '  cfg.alarms[4] = {true, 23, 59, 127};',
+        '  if (!decodeConfig(encodeConfig(cfg), copy) || copy.alarms[4].daysMask != 127) return false;',
+        '  cfg.alarmCount = 6;',
+        '  return !isValidConfig(cfg);',
+        '}',
+        'static_assert(migrationAndStorage(), "legacy migration and NVS round trip");',
         'int main() {',
         '  clock_alarm::AlarmConfig cfg;',
         '  cfg.chimeEnabled = true;',
         '  cfg.chimeStartHour = 8;',
         '  cfg.chimeEndHour = 22;',
+        '  cfg.alarmCount = 2;',
         '  cfg.alarms[0] = {true, 8, 0, 0};',
         '  cfg.alarms[1] = {true, 8, 0, clock_alarm::kWorkdaysMask};',
         '  clock_alarm::LocalClockTime unsynced{false, 2026, 352, 8, 0, 0, 1};',
@@ -60,7 +83,7 @@ def test_alarm_logic_cpp() -> None:
     ])
     # 使用 -fsyntax-only 验证编译与静态断言；运行态逻辑由 Python 等价镜像覆盖
     res = subprocess.run(
-        [str(compiler), '-std=c++11', '-x', 'c++', '-Iinclude', '-fsyntax-only', '-'],
+        [str(compiler), '-std=c++14', '-x', 'c++', '-Iinclude', '-fsyntax-only', '-'],
         input=probe,
         text=True,
         encoding='utf-8',
@@ -123,7 +146,14 @@ def test_alarm_service_invariants() -> None:
     text = svc.read_text(encoding='utf-8')
     assert 'clock_v2_alm' in text, '必须使用独立 NVS 命名空间 clock_v2_alm'
     assert 'kMinValidEpoch' in text, '必须校验 NTP 校时完成后再允许触发'
-    assert 'saveConfig()' in text, '单次闹钟触发后必须立即落盘避免重启复响'
+    assert 'clearedAny && !saveConfig(config_)' in text, '单次关闭必须检查写入结果'
+    assert 'prefs.putBytes(' in text and '== sizeof(stored)' in text
+    assert text.index('!saveConfig(next)') < text.index('config_ = next;'), '写入失败不能改变运行配置'
+    api = (FIRMWARE_DIR / 'src' / 'web_server.cpp').read_text(encoding='utf-8')
+    route = api[api.index('String ClockWebServer::buildAlarmConfigJson'):api.index('  sendAlarmConfig();', api.index('void ClockWebServer::handleUpdateAlarmConfig'))]
+    assert 'i < cfg.alarmCount' in route, 'GET 不能输出未创建的槽位'
+    assert route.index('if (doc.containsKey("alarms"))') < route.index('next.alarmCount =') < route.index('JsonObject obj = arr[i]'), '仅在传入数组时替换数量，空数组也须生效'
+    assert 'arr.size() > clock_alarm::kMaxAlarms' in route
     assert 'f_mkfs' not in text
 
 
