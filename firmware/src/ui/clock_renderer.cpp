@@ -29,19 +29,16 @@ bool forecastEqual(const ForecastItem& a, const ForecastItem& b) {
          strcmp(a.dayLabel, b.dayLabel) == 0;
 }
 
-bool equalWithTolerance(float a, float b, float eps) {
-  if (isnan(a) && isnan(b)) return true;
-  float diff = a - b;
-  return (diff < 0 ? -diff : diff) < eps;
-}
-
-// 配网页和主页共用相同读数；例如只有温度时，气压即使是 NaN 也不参与判断。
+// vm 和 previous 已按显示精度取舍；例如 10.14 → 10.16 虽只差 0.02，也必须更新末位。
 bool indoorChanged(const ClockViewModel& vm, const ClockViewModel& previous) {
-  if (vm.sensorValid != previous.sensorValid) return true;
+  if (vm.sensorValid != previous.sensorValid || strcmp(vm.sensorModel, previous.sensorModel)) return true;
   if (!vm.sensorValid) return false;
   return vm.hasIndoorPressure != previous.hasIndoorPressure ||
-         !equalWithTolerance(vm.indoorTempC, previous.indoorTempC, 0.05f) ||
-         (vm.hasIndoorPressure && !equalWithTolerance(vm.indoorPressureKpa, previous.indoorPressureKpa, 0.02f));
+         vm.hasIndoorTemp != previous.hasIndoorTemp ||
+         vm.hasIndoorHumidity != previous.hasIndoorHumidity ||
+         (vm.hasIndoorTemp && vm.indoorTempC != previous.indoorTempC) ||
+         (vm.hasIndoorHumidity && vm.indoorHumidityPct != previous.indoorHumidityPct) ||
+         (vm.hasIndoorPressure && vm.indoorPressureKpa != previous.indoorPressureKpa);
 }
 }  // namespace
 
@@ -386,27 +383,28 @@ void ClockRenderer::renderIndoorCard(const ClockViewModel& vm, const ThemePalett
   const UiRect& r = kIndoorCardRect;
   if (fullCard) {
     tft.fillSmoothRoundRect(r.x, r.y, r.w, r.h, r.r, pal.card, pal.canvas);
-    loadFontExclusive(kFontUiZh());
+  }
+  loadFontExclusive(kFontUiZh());
+  // 组合型号本身占 135px，湿度放到首行，完整型号留在管理页。两行独立擦写以免温度变化时标题闪烁。
+  if (fullCard || strcmp(vm.sensorModel, lastVm_.sensorModel) ||
+      vm.hasIndoorHumidity != lastVm_.hasIndoorHumidity || vm.indoorHumidityPct != lastVm_.indoorHumidityPct) {
+    char label[40];
+    if (vm.hasIndoorHumidity) snprintf(label, sizeof(label), "室内 · %d%%", vm.indoorHumidityPct);
+    else if (strlen(vm.sensorModel) > 6) snprintf(label, sizeof(label), "%s", vm.sensorModel);
+    else snprintf(label, sizeof(label), "室内%s%s", *vm.sensorModel ? " · " : "", vm.sensorModel);
+    if (!fullCard) tft.fillRect(r.x + 8, r.y + 5, r.w - 16, 26, pal.card);
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(pal.textSecondary, pal.card);
-    tft.drawString("室内 · BMP280", r.x + 12, r.y + 9);
-  } else {
-    tft.fillRect(r.x + 10, r.y + 28, r.w - 20, r.h - 34, pal.card);
+    tft.drawString(label, r.x + 12, r.y + 7);
   }
+  if (!fullCard) tft.fillRect(r.x + 8, r.y + 31, r.w - 16, 27, pal.card);
+  char valueBuf[40] = "--°C";
+  if (vm.hasIndoorTemp) snprintf(valueBuf, sizeof(valueBuf), "%.1f°C", vm.indoorTempC);
+  if (vm.hasIndoorPressure) {
+    const size_t used = strlen(valueBuf);
+    snprintf(valueBuf + used, sizeof(valueBuf) - used, " %.1fkPa", vm.indoorPressureKpa);
+  } else if (!vm.sensorValid) strcpy(valueBuf, "--°C  未检测到");
 
-  // 严格只渲染 BMP280 真实存在的温度与气压，绝不显示虚构室内湿度（142px 稳妥居中于 170px 卡）
-  char valueBuf[40];
-  if (vm.sensorValid) {
-    if (vm.hasIndoorPressure) {
-      snprintf(valueBuf, sizeof(valueBuf), "%.1f°  %.1fkPa", vm.indoorTempC, vm.indoorPressureKpa);
-    } else {
-      snprintf(valueBuf, sizeof(valueBuf), "%.1f°C", vm.indoorTempC);
-    }
-  } else {
-    strcpy(valueBuf, "--°C  未检测到");
-  }
-
-  loadFontExclusive(kFontUiZh());
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(vm.sensorValid ? pal.textPrimary : pal.textSecondary, pal.card);
   tft.drawString(valueBuf, r.x + r.w / 2, r.y + 44);

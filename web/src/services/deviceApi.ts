@@ -73,6 +73,8 @@ export async function loadSystemInfo(): Promise<ApiResult<SystemInfo>> {
   }
   try {
     const response = await fetch('/api/system/info', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout?.(6000),
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) {

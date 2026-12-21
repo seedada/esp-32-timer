@@ -67,7 +67,7 @@ struct ForecastItem {
 
 /**
  * 功能：屏幕渲染所需的完整只读数据快照。
- * 原因：唯一环境传感器为 BMP280，故意不包含 indoorHumidity 字段，避免任何伪造数据路径。
+ * 每项读数独立标记，组合模块的某一颗芯片失联时仍能显示另一颗的读数。
  */
 struct ClockViewModel {
   bool timeSynced = false;
@@ -100,7 +100,11 @@ struct ClockViewModel {
   char weatherText[32] = "待接入天气源";
   char weatherSubText[40] = "暂无数据";
 
+  const char* sensorModel = "";
   bool sensorValid = false;
+  bool hasIndoorTemp = false;
+  bool hasIndoorHumidity = false;
+  int indoorHumidityPct = 0;
   float indoorTempC = 0.0f;
   bool hasIndoorPressure = false;
   float indoorPressureKpa = 0.0f;

@@ -875,16 +875,19 @@ void ClockWebServer::sendSystemInfo() {
   sensorObj["model"] = sensor.modelName();
   char addrBuf[8];
   snprintf(addrBuf, sizeof(addrBuf), "0x%02X", sensor.address());
-  sensorObj["i2cAddressHex"] = sensor.detected() ? addrBuf : "--";
+  sensorObj["i2cAddressHex"] = sensor.address() ? addrBuf : "--";
+  sensorObj["dhtPin"] = CLOCK_DHT_PIN;
+  sensorObj["dhtType"] = sensor.dhtType();
+  sensorObj["dhtStatus"] = sensor.dhtStatus();
   JsonArray scanned = sensorObj.createNestedArray("scannedAddresses");
   for (uint8_t i = 0; i < sensor.scannedCount(); ++i) {
     char hexAddr[8];
     snprintf(hexAddr, sizeof(hexAddr), "0x%02X", sensor.scannedAddress(i));
     scanned.add(hexAddr);
   }
-  if (reading.hasTemperature) sensorObj["temperatureC"] = reading.temperatureC;
+  if (reading.hasTemperature) sensorObj["temperatureC"] = reading.displayTemperature();
   else sensorObj["temperatureC"] = nullptr;
-  if (reading.hasHumidity) sensorObj["humidityPct"] = reading.humidityPct;
+  if (reading.humidityValid()) sensorObj["humidityPct"] = roundf(reading.humidityPct);
   else sensorObj["humidityPct"] = nullptr;
   if (reading.hasPressure) sensorObj["pressureKpa"] = reading.pressureKpa;
   else sensorObj["pressureKpa"] = nullptr;

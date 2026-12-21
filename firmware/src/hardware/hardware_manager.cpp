@@ -36,15 +36,18 @@ void HardwareManager::begin() {
                 CLOCK_BUZZER_PIN);
 }
 
-void HardwareManager::tick() {
+// otaBusy 只暂停采样，蜂鸣器仍需按时停止。例如 hardware.tick(otaService.isBusy())。
+void HardwareManager::tick(bool otaBusy) {
   uint32_t now = millis();
-  // 无论传感器是否就绪均需推进蜂鸣状态机，避免鸣响卡住
   buzzer_.tick(now);
-  if (!sensor_.detected()) {
-    return;
-  }
-  if (now - lastSensorSampleMs_ >= 3000) {
-    lastSensorSampleMs_ = now;
+  if (otaBusy) {
+    sensor_.cancelPulse();
+  } else if (sensor_.pulseReady()) {
     sensor_.sample();
+    lastSensorSampleMs_ = millis();
+  } else if (now - lastSensorSampleMs_ >= 3000) {
+    // 即使 I²C 没有设备也要探测 GPIO32。起始低电平跨循环保持，不在这里等待 18 ms。
+    lastSensorSampleMs_ = now;
+    if (!sensor_.startPulse()) sensor_.sample();
   }
 }

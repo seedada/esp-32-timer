@@ -42,6 +42,9 @@ export interface SensorHardwareState {
   detected: boolean;
   model: string;
   i2cAddressHex: string;
+  dhtPin?: number;
+  dhtType?: 0 | 11 | 22;
+  dhtStatus?: 'pending' | 'ok' | 'timeout' | 'checksum' | 'invalid' | 'inactive';
   scannedAddresses: string[];
   temperatureC: number | null;
   humidityPct: number | null;

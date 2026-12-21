@@ -54,6 +54,9 @@ export const MOCK_SYSTEM_INFO: SystemInfo = {
   sensor: {
     detected: true,
     model: 'BMP280',
+    dhtPin: 32,
+    dhtType: 0,
+    dhtStatus: 'timeout',
     i2cAddressHex: '0x76',
     scannedAddresses: ['0x76'],
     temperatureC: 23.4,

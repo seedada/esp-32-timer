@@ -72,6 +72,9 @@ export async function rollbackOtaApp(forceMock = false): Promise<OtaStatus> {
   return (await res.json()) as OtaStatus;
 }
 
+// 设备写入 Flash 时不能让后台轮询排队；例如轮询前检查 otaUploading。
+export let otaUploading = false;
+
 export function uploadOtaFirmware(
   file: File,
   md5Hex: string,
@@ -114,6 +117,8 @@ export function uploadOtaFirmware(
     xhr.onerror = () => reject(new Error('网络中断，已中止上传'));
     const form = new FormData();
     form.append('firmware', file, file.name);
+    xhr.onloadstart = () => { otaUploading = true; };
+    xhr.onloadend = () => { otaUploading = false; };
     xhr.send(form);
   });
 }

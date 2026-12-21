@@ -45,7 +45,7 @@ void setup() {
  * 功能：主循环驱动外设与网络；OTA 上传/重启期间暂停天气与 TF 写入避免争抢 Flash 与堆内存。
  */
 void loop() {
-  hardware.tick();
+  hardware.tick(otaService.isBusy());
   network.tick();
   otaService.tick();
   if (!otaService.isBusy()) {

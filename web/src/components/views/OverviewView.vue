@@ -79,9 +79,9 @@ const MODES: Array<{ id: AppearanceMode; label: string }> = [
     <section class="info-col">
       <article class="card">
         <div class="card-head">
-          <h2 class="card-title">室内环境 · {{ systemInfo?.sensor.model || 'BMP280' }}</h2>
+          <h2 class="card-title">室内环境{{ previewData.sensorModel ? ` · ${previewData.sensorModel}` : '' }}</h2>
           <span :class="['badge', previewData.sensorValid ? 'ok' : 'warn']">
-            {{ previewData.sensorValid ? `I²C ${systemInfo?.sensor.i2cAddressHex ?? '0x76'}` : '未检测到' }}
+            {{ previewData.sensorValid ? (systemInfo?.sensor.dhtStatus === 'ok' ? `GPIO${systemInfo.sensor.dhtPin}` : `I²C ${systemInfo?.sensor.i2cAddressHex}`) : previewData.sensorModel ? '暂无读数' : '未检测到' }}
           </span>
         </div>
         <div class="metrics">
@@ -91,14 +91,15 @@ const MODES: Array<{ id: AppearanceMode; label: string }> = [
               {{ previewData.sensorValid && previewData.indoorTempC !== null ? `${previewData.indoorTempC.toFixed(1)} °C` : '--' }}
             </span>
           </div>
-          <div class="metric">
+          <div v-if="previewData.indoorHumidityPct !== null" class="metric">
+            <span class="metric-label">室内湿度</span>
+            <span class="metric-value big">{{ previewData.indoorHumidityPct }}%</span>
+          </div>
+          <div v-if="previewData.indoorPressureKpa !== null" class="metric">
             <span class="metric-label">室内气压</span>
-            <span class="metric-value big">
-              {{ previewData.sensorValid && previewData.indoorPressureKpa !== null ? `${previewData.indoorPressureKpa.toFixed(2)} kPa` : '--' }}
-            </span>
+            <span class="metric-value big">{{ previewData.indoorPressureKpa.toFixed(2) }} kPa</span>
           </div>
         </div>
-        <p class="muted">本机仅搭载气压温度传感器，不虚构室内湿度读数；室外湿度由联网天气源提供。</p>
       </article>
 
       <article class="card">

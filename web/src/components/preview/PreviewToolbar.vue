@@ -106,7 +106,7 @@ function setWifi(wifiState: WifiSimState) {
             :class="['chip-btn', { active: modelValue.sensorOnline }]"
             @click="patch({ sensorOnline: !modelValue.sensorOnline })"
           >
-            BMP280 {{ modelValue.sensorOnline ? '正常' : '缺失' }}
+            环境传感器 {{ modelValue.sensorOnline ? '正常' : '缺失' }}
           </button>
           <button
             type="button"

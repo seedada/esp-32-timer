@@ -151,12 +151,14 @@ ClockViewModel UiManager::buildViewModel() const {
   if (hardware_) {
     const SensorDriver& sensor = hardware_->sensor();
     const SensorReading& r = sensor.reading();
-    vm.sensorValid = sensor.detected() && r.valid && r.hasTemperature;
-    if (vm.sensorValid) {
-      vm.indoorTempC = r.temperatureC;
-      vm.hasIndoorPressure = r.hasPressure;
-      vm.indoorPressureKpa = r.pressureKpa;
-    }
+    vm.sensorModel = sensor.detected() ? sensor.modelName() : "";
+    vm.hasIndoorHumidity = r.humidityValid();
+    vm.hasIndoorPressure = r.hasPressure;
+    vm.hasIndoorTemp = r.hasTemperature;
+    vm.sensorValid = sensor.detected() && (r.hasTemperature || r.hasPressure || vm.hasIndoorHumidity);
+    if (r.hasTemperature) vm.indoorTempC = r.displayTemperature();
+    if (vm.hasIndoorHumidity) vm.indoorHumidityPct = lroundf(r.humidityPct);
+    if (r.hasPressure) vm.indoorPressureKpa = roundf(r.pressureKpa * 10.0f) / 10.0f;
   }
   return vm;
 }

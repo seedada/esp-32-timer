@@ -28,6 +28,12 @@ struct SensorReading {
   float temperatureC = NAN;
   float humidityPct = NAN;
   float pressureKpa = NAN;
+
+  // 仅在输出时取舍，保留历史采样精度。无参数；例如 reading.displayTemperature() 供屏幕和接口共用。
+  float displayTemperature() const { return roundf(temperatureC * 10.0f) / 10.0f + 0.0f; }
+
+  // 异常采样不能当成 0% 或 100%；例如 reading.humidityValid() 为真时才显示。
+  bool humidityValid() const { return hasHumidity && humidityPct >= 0 && humidityPct <= 100; }
 };
 
 /**
@@ -41,7 +47,13 @@ class SensorDriver {
 
   bool begin();
   bool sample();
-  bool detected() const { return model_ != SensorModel::None; }
+  // 例如硬件轮询先调用 startPulse()，后续循环经 pulseReady() 确认后再 sample()。
+  bool startPulse();
+  bool pulseReady() const;
+  void cancelPulse();
+  const char* dhtStatus() const { return dhtStatus_; }
+  int dhtType() const { return dhtType_; }
+  bool detected() const { return model_ != SensorModel::None || (dhtType_ && reading_.valid); }
   SensorModel model() const { return model_; }
   const char* modelName() const;
   uint8_t address() const { return address_; }
@@ -54,6 +66,11 @@ class SensorDriver {
 
  private:
   void scanBus();
+  uint32_t pulseStartUs_ = 0;
+  uint32_t pulseLengthUs_ = 0;
+  int dhtType_ = 0;
+  bool retryLong_ = false;
+  const char* dhtStatus_ = "pending";
 
   SensorModel model_ = SensorModel::None;
   uint8_t address_ = 0;

@@ -374,7 +374,7 @@ onMounted(handleRefreshAll);
           unit="%"
           :labels="labels"
           :series="humSeries"
-          empty-text="BMP280 无室内湿度传感器；当前无室外湿度数据"
+          empty-text="当前无室外湿度数据"
         />
         <TrendChart
           title="室内气压"

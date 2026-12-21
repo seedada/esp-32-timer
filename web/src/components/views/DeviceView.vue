@@ -37,6 +37,11 @@ function formatKb(bytes: number): string {
 function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
+
+const dhtLabels = {
+  pending: '等待采样', ok: '采样正常', timeout: '响应超时', checksum: '校验失败',
+  invalid: '读数异常', inactive: '使用 BME280，未启用单总线',
+};
 </script>
 
 <template>
@@ -133,7 +138,7 @@ function formatMb(bytes: number): string {
 
     <article class="card">
       <div class="card-head">
-        <h2 class="card-title">I²C 环境传感器</h2>
+        <h2 class="card-title">环境传感器</h2>
         <span :class="['badge', info.sensor.detected ? 'ok' : 'warn']">
           {{ info.sensor.detected ? info.sensor.model : '未检测到' }}
         </span>
@@ -145,7 +150,11 @@ function formatMb(bytes: number): string {
             {{ info.sensor.temperatureC !== null ? `${info.sensor.temperatureC.toFixed(1)} °C` : '--' }}
           </span>
         </div>
-        <div class="metric">
+        <div v-if="info.sensor.humidityPct != null" class="metric">
+          <span class="metric-label">室内湿度</span>
+          <span class="metric-value">{{ Math.round(info.sensor.humidityPct) }}%</span>
+        </div>
+        <div v-if="info.sensor.pressureKpa !== null" class="metric">
           <span class="metric-label">室内气压</span>
           <span class="metric-value">
             {{ info.sensor.pressureKpa !== null ? `${info.sensor.pressureKpa.toFixed(2)} kPa` : '--' }}
@@ -153,8 +162,11 @@ function formatMb(bytes: number): string {
         </div>
       </div>
       <p class="muted">
-        扫描地址：{{ info.sensor.scannedAddresses.length ? info.sensor.scannedAddresses.join(', ') : '无响应' }}
-        （仅 BMP280，无室内湿度传感器）
+        I²C 扫描地址：{{ info.sensor.scannedAddresses.length ? info.sensor.scannedAddresses.join(', ') : '无响应' }}
+      </p>
+      <p v-if="info.sensor.dhtStatus" class="muted">
+        GPIO{{ info.sensor.dhtPin }} · DHT{{ info.sensor.dhtType || '' }}：{{ dhtLabels[info.sensor.dhtStatus] }}
+        <span v-if="info.sensor.model === 'BMP280' && info.sensor.temperatureC !== null"> · 当前使用 BMP280 温度</span>
       </p>
     </article>
   </section>

@@ -56,14 +56,14 @@ const dateLine = computed(() => {
 });
 
 const indoorText = computed(() => {
-  if (!props.data.sensorValid || props.data.indoorTempC === null) {
-    return '--°C  未检测到';
-  }
-  const temp = `${props.data.indoorTempC.toFixed(1)}°C`;
+  if (!props.data.sensorValid) return '--°C  未检测到';
+  const temp = `${props.data.indoorTempC?.toFixed(1) ?? '--'}°C`;
   if (props.data.indoorPressureKpa === null) {
     return temp;
   }
-  return `${temp}  ${props.data.indoorPressureKpa.toFixed(1)} kPa`;
+  // 仅预览复现 ESP32 的单精度乘法。例如 101.35 kPa 显示 101.4，详情仍保留两位。
+  const tenths = Math.round(Math.fround(Math.fround(props.data.indoorPressureKpa) * 10));
+  return `${temp}  ${(tenths / 10).toFixed(1)} kPa`;
 });
 
 const hasForecast = computed(() => props.data.forecast.some((item) => item.valid));
@@ -262,12 +262,14 @@ function rectStyle(key: string) {
       </div>
       </template>
 
-      <!-- 底部左卡：室内环境（仅 BMP280 温压，无假湿度） -->
+      <!-- 与实体屏一致，湿度占用标题行，避免挤压温度和气压。 -->
       <div
         class="region card indoor-card"
         :style="[rectStyle('indoorCard'), { backgroundColor: palette.card }]"
       >
-        <span class="mini-label" :style="{ color: palette.textSecondary }">室内 · BMP280</span>
+        <span class="mini-label" :style="{ color: palette.textSecondary }">
+          {{ data.indoorHumidityPct !== null ? `室内 · ${data.indoorHumidityPct}%` : data.sensorModel.length > 6 ? data.sensorModel : data.sensorModel ? `室内 · ${data.sensorModel}` : '室内' }}
+        </span>
         <span
           class="indoor-value"
           :style="{ color: data.sensorValid ? palette.textPrimary : palette.textSecondary }"

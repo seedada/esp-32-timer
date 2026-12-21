@@ -85,6 +85,8 @@ export interface ClockPreviewData {
   weatherText: string;
   weatherSubText: string;
   sensorValid: boolean;
+  sensorModel: string;
+  indoorHumidityPct: number | null;
   indoorTempC: number | null;
   indoorPressureKpa: number | null;
   forecast: ForecastItem[];

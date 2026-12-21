@@ -137,6 +137,11 @@ input {
   gap: 10px;
 }
 
+/* 温湿压同时存在时，窄屏让较长的气压独占一行。 */
+.metrics > .metric:nth-child(3):last-child {
+  grid-column: 1 / -1;
+}
+
 .metric {
   background: var(--bg-canvas);
   border-radius: var(--radius-md);

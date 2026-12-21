@@ -24,7 +24,7 @@ struct LittleFsState {
 class HardwareManager {
  public:
   void begin();
-  void tick();
+  void tick(bool otaBusy = false);
 
   DisplayDriver& display() { return display_; }
   const DisplayDriver& display() const { return display_; }

@@ -28,6 +28,7 @@ import {
   triggerWeatherRefresh,
 } from './services/networkApi';
 import {
+  otaUploading,
   confirmOtaApp,
   loadOtaStatus,
   rollbackOtaApp,
@@ -42,6 +43,7 @@ import {
 } from './services/alarmApi';
 import { DEFAULT_UI_CONFIG, getWeatherPreset } from './services/mockData';
 import type { AlarmConfig, AlarmRuntime, BuzzerPattern } from './types/alarm';
+import { indoorSnapshot } from './utils/indoor';
 import type { SystemInfo } from './types/device';
 import type {
   NetworkStatus,
@@ -100,6 +102,11 @@ let weatherPollTimer: number | null = null;
 let weatherPollLeft = 0;
 let buzzerPollTimer: number | null = null;
 const liveUptimeOffset = ref(0);
+// 单次超时可能只是设备繁忙，连续两次失败才把上次读数标为过期。
+const missedPolls = ref(0);
+const offline = computed(() => missedPolls.value >= 2);
+const lastContact = ref('');
+const appearanceLocked = computed(() => !systemInfo.value || offline.value || busy.value);
 
 const isDirty = computed(
   () => JSON.stringify(draftConfig.value) !== JSON.stringify(savedConfig.value),
@@ -151,9 +158,7 @@ const previewData = computed<ClockPreviewData>(() => {
   const apMode = scenario.value.enabled
     ? scenario.value.wifiState === 'ap'
     : Boolean(networkStatus.value?.apActive ?? !wifiConnected);
-  const sensorValid = scenario.value.enabled
-    ? scenario.value.sensorOnline
-    : Boolean(info?.sensor.detected && info.sensor.temperatureC !== null);
+  const sensorOnline = !scenario.value.enabled || scenario.value.sensorOnline;
   const tfMounted = scenario.value.enabled
     ? scenario.value.tfMounted
     : Boolean(info?.tfCard.mounted);
@@ -238,9 +243,7 @@ const previewData = computed<ClockPreviewData>(() => {
     outdoorTempC,
     weatherText,
     weatherSubText,
-    sensorValid,
-    indoorTempC: sensorValid ? (info?.sensor.temperatureC ?? 23.4) : null,
-    indoorPressureKpa: sensorValid ? (info?.sensor.pressureKpa ?? 101.28) : null,
+    ...indoorSnapshot(info?.sensor, sensorOnline),
     forecast,
   };
 });
@@ -251,6 +254,7 @@ function setFeedback(text: string, isErr = false) {
 }
 
 async function handleSaveConfig() {
+  if (appearanceLocked.value) return;
   busy.value = true;
   setFeedback('');
   try {
@@ -267,12 +271,14 @@ async function handleSaveConfig() {
 }
 
 async function handleQuickMode(mode: AppearanceMode) {
+  if (appearanceLocked.value) return;
   const next = { ...savedConfig.value, appearanceMode: mode };
   draftConfig.value = next;
   await handleSaveConfig();
 }
 
 async function handleDevicePreview(theme: ThemeKind | null) {
+  if (appearanceLocked.value) return;
   busy.value = true;
   setFeedback('');
   try {
@@ -583,46 +589,69 @@ async function handleStopBeep() {
   }
 }
 
+let readingSystem = false;
+// 轮询与历史页共用请求，避免慢响应覆盖较新的采样。无参数，例如 void refreshSystemInfoOnly()。
 async function refreshSystemInfoOnly() {
+  if (readingSystem || otaUploading) return;
+  readingSystem = true;
   try {
-    const infoRes = await loadSystemInfo();
-    systemInfo.value = infoRes.data;
-  } catch {
-    // 状态刷新失败不影响当前历史页面操作反馈
+    // 首次必须一起取得设备配置和状态；连接恢复后只刷新状态，避免覆盖正在编辑的草稿。
+    if (!systemInfo.value) {
+      await loadDashboard();
+    } else {
+      systemInfo.value = (await loadSystemInfo()).data;
+    }
+    missedPolls.value = 0;
+    liveUptimeOffset.value = 0;
+    lastContact.value = new Date().toLocaleString();
+    errorMessage.value = '';
+  } catch (err) {
+    if (!systemInfo.value) {
+      errorMessage.value = err instanceof Error ? err.message : '无法加载设备状态';
+    } else if (!otaUploading && !document.hidden) {
+      missedPolls.value++;
+    }
+  } finally {
+    readingSystem = false;
+  }
+}
+
+// 无参数。仅在首次加载或初始化失败后调用，例如 await loadDashboard()。
+async function loadDashboard() {
+  const [infoRes, uiRes, netRes, wxRes] = await Promise.all([
+    loadSystemInfo(),
+    loadUiConfig(),
+    loadNetworkStatus(),
+    loadWeatherConfig(),
+  ]);
+  savedConfig.value = { ...uiRes.data.config };
+  draftConfig.value = { ...uiRes.data.config };
+  runtime.value = uiRes.data.runtime;
+  networkStatus.value = netRes;
+  weatherData.value = wxRes;
+  isMock.value = infoRes.isMock || uiRes.isMock;
+  systemInfo.value = infoRes.data;
+  otaStatus.value = await loadOtaStatus(isMock.value).catch(() => null);
+  const alarmRes = await loadAlarmConfig(isMock.value).catch(() => null);
+  if (alarmRes) {
+    alarmConfig.value = alarmRes.config;
+    alarmRuntime.value = alarmRes.runtime;
+    if (alarmRes.runtime.ringing) startBuzzerPoll();
+  }
+  if (!isMock.value && netRes.connected && (wxRes.state.loading || !wxRes.state.valid)) {
+    startWeatherPoll(wxRes.state.updatedEpoch, wxRes.state.lastError);
   }
 }
 
 onMounted(async () => {
-  try {
-    const [infoRes, uiRes, netRes, wxRes] = await Promise.all([
-      loadSystemInfo(),
-      loadUiConfig(),
-      loadNetworkStatus(),
-      loadWeatherConfig(),
-    ]);
-    systemInfo.value = infoRes.data;
-    savedConfig.value = { ...uiRes.data.config };
-    draftConfig.value = { ...uiRes.data.config };
-    runtime.value = uiRes.data.runtime;
-    networkStatus.value = netRes;
-    weatherData.value = wxRes;
-    isMock.value = infoRes.isMock || uiRes.isMock;
-    otaStatus.value = await loadOtaStatus(isMock.value).catch(() => null);
-    const alarmRes = await loadAlarmConfig(isMock.value).catch(() => null);
-    if (alarmRes) {
-      alarmConfig.value = alarmRes.config;
-      alarmRuntime.value = alarmRes.runtime;
-      if (alarmRes.runtime.ringing) startBuzzerPoll();
-    }
-    if (!isMock.value && netRes.connected && (wxRes.state.loading || !wxRes.state.valid)) {
-      startWeatherPoll(wxRes.state.updatedEpoch, wxRes.state.lastError);
-    }
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : '无法加载设备状态';
-  }
-
+  await refreshSystemInfoOnly();
+  // 重连计时不能依赖已冻结的运行时间。初始化失败时不受当前标签页限制。
+  let seconds = 0;
   tickTimer = window.setInterval(() => {
-    liveUptimeOffset.value += 1;
+    if (systemInfo.value && !offline.value) liveUptimeOffset.value += 1;
+    if (++seconds % 3 === 0 && !isMock.value && !document.hidden && !busy.value && !scanning.value) {
+      void refreshSystemInfoOnly();
+    }
     if (scenario.value.enabled) {
       scenario.value.second = (scenario.value.second + 1) % 60;
     }
@@ -657,6 +686,7 @@ onUnmounted(() => {
       </div>
       <div class="header-right">
         <span v-if="isMock" class="badge warn">电脑模拟预览</span>
+        <span v-else-if="offline" class="badge warn">设备离线</span>
         <span v-else-if="systemInfo" class="badge ok">已连接设备</span>
       </div>
     </header>
@@ -678,16 +708,19 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="errorMessage" class="error-box">{{ errorMessage }}</div>
+    <div v-if="offline" role="status" class="error-box">读数已过期，最后更新：{{ lastContact }}。正在重连…</div>
+    <div v-if="!systemInfo" role="status" class="error-box">
+      {{ errorMessage ? `${errorMessage}，正在重试…` : '正在读取设备配置…' }}
+    </div>
 
     <OverviewView
-      v-if="activeTab === 'overview'"
+      v-else-if="activeTab === 'overview'"
       :preview-data="previewData"
       :system-info="systemInfo"
       :config="savedConfig"
       :runtime="runtime"
       :applied-brightness="appliedBrightness"
-      :busy="busy"
+      :busy="appearanceLocked"
       @quick-mode="handleQuickMode"
       @preview-device="handleDevicePreview"
       @goto-appearance="activeTab = 'appearance'"
@@ -698,6 +731,7 @@ onUnmounted(() => {
       v-model:draft="draftConfig"
       :dirty="isDirty"
       :busy="busy"
+      :offline="offline"
       :preview-data="previewData"
       :runtime="runtime"
       :applied-brightness="appliedBrightness"

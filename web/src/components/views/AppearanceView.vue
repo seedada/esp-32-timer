@@ -13,6 +13,7 @@ const props = defineProps<{
   draft: UiConfig;
   dirty: boolean;
   busy: boolean;
+  offline: boolean;
   previewData: ClockPreviewData;
   runtime: UiRuntimeState | null;
   appliedBrightness: number;
@@ -60,17 +61,17 @@ function setMode(appearanceMode: AppearanceMode) {
         />
 
         <div class="preview-actions">
-          <button type="button" class="soft-btn" :disabled="busy" @click="emit('preview-device', 'light')">
+          <button type="button" class="soft-btn" :disabled="busy || offline" @click="emit('preview-device', 'light')">
             真机试看浅色
           </button>
-          <button type="button" class="soft-btn" :disabled="busy" @click="emit('preview-device', 'dark')">
+          <button type="button" class="soft-btn" :disabled="busy || offline" @click="emit('preview-device', 'dark')">
             真机试看深色
           </button>
           <button
             v-if="runtime?.previewActive"
             type="button"
             class="soft-btn"
-            :disabled="busy"
+            :disabled="busy || offline"
             @click="emit('preview-device', null)"
           >
             退出预览
@@ -240,7 +241,7 @@ function setMode(appearanceMode: AppearanceMode) {
           <button type="button" class="soft-btn" :disabled="!dirty || busy" @click="emit('reset')">
             还原
           </button>
-          <button type="button" class="primary-btn" :disabled="busy" @click="emit('save')">
+          <button type="button" class="primary-btn" :disabled="busy || offline" @click="emit('save')">
             {{ busy ? '正在保存…' : '保存并应用到屏幕' }}
           </button>
         </div>

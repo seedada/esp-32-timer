@@ -45,6 +45,8 @@
 // 环境传感器候选 I2C 总线（用于启动期安全探测 BME280 / BMP280 / AHT20）
 #define CLOCK_I2C_SDA 21
 #define CLOCK_I2C_SCL 22
+// 两个原厂应用槽的 DHT 初始化都传入 GPIO32，不属于 I²C 地址扫描范围。
+#define CLOCK_DHT_PIN 32
 
 // 蜂鸣器已由原厂 app0 离线反汇编确认固定为 GPIO 33（LEDC 通道 0、2700Hz 无源蜂鸣器），实体按键仍未确认
 #ifndef CLOCK_BUZZER_PIN
@@ -75,6 +77,9 @@ constexpr bool isReservedCorePin(int pin) {
       pin == CLOCK_SD_MOSI);
 }
 
+static_assert(!isReservedCorePin(CLOCK_DHT_PIN) && CLOCK_DHT_PIN != CLOCK_I2C_SDA &&
+              CLOCK_DHT_PIN != CLOCK_I2C_SCL && CLOCK_DHT_PIN != CLOCK_BUZZER_PIN &&
+              CLOCK_DHT_PIN != CLOCK_BUTTON_PIN, "DHT GPIO conflicts with another peripheral");
 static_assert(!isReservedCorePin(CLOCK_I2C_SDA), "I2C SDA conflicts with core display/TF pins");
 static_assert(!isReservedCorePin(CLOCK_I2C_SCL), "I2C SCL conflicts with core display/TF pins");
 static_assert(CLOCK_I2C_SDA != CLOCK_I2C_SCL, "I2C SDA and SCL cannot share a pin");
