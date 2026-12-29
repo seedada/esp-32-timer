@@ -1,4 +1,5 @@
 #include "hardware/tf_card_driver.h"
+#include "latency.h"
 #include "hardware/board_pins.h"
 #include "storage/history_logic.h"
 #include <driver/gpio.h>
@@ -198,6 +199,7 @@ DRESULT diskRead(BYTE pdrv, BYTE* data, DWORD sector, UINT count) {
   if (!data || !count || sector >= sdCard.sectorCount() || count > sdCard.sectorCount() - sector) {
     return RES_PARERR;
   }
+  CLOCK_TIME(Read);
   for (UINT i = 0; i < count; ++i) {
     if (!sdCard.read(sector + i, data + size_t(i) * 512)) {
       return RES_ERROR;
@@ -217,6 +219,7 @@ DRESULT diskWrite(BYTE pdrv, const BYTE* data, DWORD sector, UINT count) {
   if (!data || !count || sector >= sdCard.sectorCount() || count > sdCard.sectorCount() - sector) {
     return RES_PARERR;
   }
+  CLOCK_TIME(Write);
   for (UINT i = 0; i < count; ++i) {
     if (!sdCard.write(sector + i, data + size_t(i) * 512)) {
       const SoftSD::Diagnostic& p = sdCard.diagnostic();
@@ -296,6 +299,7 @@ TfCardDriver::ScopedWriteUnlock::~ScopedWriteUnlock() {
 TfCardDriver::TfCardDriver() : fs::FS(fs::FSImplPtr(new VFSImpl())) {}
 
 bool TfCardDriver::lockIo(uint32_t timeoutMs) {
+  CLOCK_TIME(Lock);
   ensureMutex();
   return xSemaphoreTake(tfIoMutex, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
 }

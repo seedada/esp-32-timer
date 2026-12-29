@@ -1,9 +1,10 @@
 /**
- * 功能：定义历史采样、TF 写入门禁、文件清单与浏览器端 CSV 解析结果类型。
+ * 功能：定义历史采样、TF 写入门禁与浏览器端 CSV 解析结果类型。
  */
 export interface HistorySamplePoint {
   time: string;
   indoorC: number | null;
+  indoorHum: number | null;
   outdoorC: number | null;
   outdoorHum: number | null;
   pressureKpa: number | null;
@@ -24,24 +25,6 @@ export interface HistoryStatus {
   currentLogPath: string;
   currentLogBytes: number;
   maxFileBytes: number;
-}
-
-export interface HistoryFileItem {
-  path: string;
-  name: string;
-  sizeBytes: number;
-  source: 'legacy' | 'v2';
-}
-
-export interface HistoryFilesResponse {
-  mounted: boolean;
-  files: HistoryFileItem[];
-}
-
-export interface HistoryCsvReadResponse {
-  text: string;
-  totalBytes: number;
-  truncated: boolean;
 }
 
 export type CsvFormatKind =

@@ -22,7 +22,7 @@ ROOT_SPECS = [
 LIVE_HOSTS = [
     'api.open-meteo.com',
     'restapi.amap.com',
-    'tianqi.moji.com',
+    'wis.qq.com',
 ]
 
 
@@ -78,7 +78,7 @@ def generate_root_cas(project_root: Path | None = None, verify_live: bool = Fals
         '',
         'namespace net {',
         '',
-        '/** 功能：内置 5 张长期根证书集合（Open-Meteo / 高德 / 墨迹），不绑定叶证书。 */',
+        '/** 功能：内置 5 张长期根证书集合（Open-Meteo / 高德 / 腾讯），不绑定叶证书。 */',
         'constexpr const char* kWeatherRootCasPem =',
     ]
     for label, blk, not_after in selected:

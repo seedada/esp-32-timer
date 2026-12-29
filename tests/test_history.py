@@ -20,7 +20,13 @@ def test_history_logic_cpp_syntax() -> None:
     assert compiler.is_file(), f'未找到 Xtensa 编译器：{compiler}'
     probe = '\n'.join([
         '#include "storage/history_logic.h"',
-        'static_assert(sizeof(storage::HistorySample) == 20, "sample size");',
+        'static_assert(sizeof(storage::HistorySample) == 24, "sample size");',
+        'static_assert(storage::kHistoryChunkBytes == 32768UL, "32KiB chunk");',
+        'static_assert(storage::isHistoryChunkPath("clock_v2/day_20261222.csv"), "daily");',
+        'static_assert(storage::isHistoryChunkPath("clock_v2/log_202612.csv"), "monthly");',
+        'static_assert(storage::isHistoryChunkPath("t.csv") && storage::isHistoryChunkPath("w.csv") && storage::isHistoryChunkPath("2025v.csv"), "legacy");',
+        'static_assert(!storage::isHistoryChunkPath("../t.csv") && !storage::isHistoryChunkPath("other.csv"), "restricted");',
+        'static_assert(!storage::isHistoryChunkPath("clock_v2/day_2026122x.csv") && !storage::isHistoryChunkPath("clock_v2/log_202612.csv.bak"), "exact names");',
         'static_assert(storage::kHistoryMaxFileBytes == 1048576UL, "1MB limit");',
         'static_assert(storage::kHistoryPreviewTailBytes == 65536UL, "64KB tail");',
         'static_assert(storage::kHistoryRamCapacity == 144U, "144 ram samples");',
@@ -41,6 +47,7 @@ def test_history_logic_invariants() -> None:
     """检查关键路径安全过滤、日期校验、字段清洗及禁止 f_mkfs 约束。"""
     hdr = (FIRMWARE_DIR / 'include' / 'storage' / 'history_logic.h').read_text(encoding='utf-8')
     for token in [
+        'time,indoor_c,indoor_hum,outdoor_c,outdoor_hum,pressure_kpa,weather',
         'validateHistoryCsvPath',
         'isValidDateParam',
         'sanitizeCsvTextField',

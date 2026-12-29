@@ -40,8 +40,13 @@ class OtaService {
   bool confirmCurrentApp(String& errorOut);
   bool triggerRollback(String& errorOut);
 
-  void handleUploadChunk(WebServer& server);
-  void handleUploadComplete(WebServer& server);
+  void start(WebServer& server);
+  void resume(WebServer& server);
+  void receiveChunk(WebServer& server);
+  void commitChunk(WebServer& server);
+  void finish(WebServer& server);
+  // WebServer 单次 handleClient 同步解析一个请求，返回后不得复用上一请求的文件内容。
+  void clearRequest() { received_ = 0; part_ = Part::Empty; }
 
  private:
   void refreshPartitionMeta();
@@ -60,11 +65,14 @@ class OtaService {
   uint32_t bootMs_ = 0;
 
   bool busy_ = false;
-  bool uploadFailed_ = false;
-  bool uploadSucceeded_ = false;
-  bool headerChecked_ = false;
-  uint8_t headerBuf_[24] = {};
-  size_t headerLen_ = 0;
+  enum class Part { Empty, Receiving, Complete, Invalid };
+  Part part_ = Part::Empty;
+  uint8_t* chunk_ = nullptr;
+  size_t received_ = 0;
+  uint32_t lastActivity_ = 0;
+  char session_[17] = {};
+  bool matches(WebServer& server) const;
+  void reply(WebServer& server, int code = 200, const char* error = nullptr);
   uint32_t expectedBytes_ = 0;
   uint32_t writtenBytes_ = 0;
   char expectedMd5_[33] = {};

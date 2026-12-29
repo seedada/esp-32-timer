@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const ts = require('typescript');
 const code = require('fs').readFileSync('src/services/alarmApi.ts','utf8');
 const api = {};
-new Function('exports', ts.transpile(code, {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}))(api);
+new Function('exports', 'require', ts.transpile(code, {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}))(api, () => ({}));
 (async () => {
   const read = async () => (await api.loadAlarmConfig(true)).config;
   const cfg = await read();

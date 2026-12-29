@@ -1,5 +1,16 @@
 #pragma once
 #include <WebServer.h>
+extern "C" void clockBoundedParser();
+#ifdef CLOCK_LATENCY
+#include "http_receive.h"
+class DiagnosticServer : public WebServer {
+ public:
+  using WebServer::WebServer;
+  void handleClient();
+ private:
+  clock_http::ClientSpan span_{};
+};
+#endif
 #include "alarm/alarm_service.h"
 #include "hardware/hardware_manager.h"
 #include "net/network_manager.h"
@@ -70,6 +81,10 @@ class ClockWebServer {
   storage::HistoryService& history_;
   ota::OtaService& ota_;
   ui::UiManager& uiManager_;
+#ifdef CLOCK_LATENCY
+  DiagnosticServer server_;
+#else
   WebServer server_;
+#endif
   bool started_ = false;
 };

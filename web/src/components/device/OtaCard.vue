@@ -19,10 +19,12 @@ const emit = defineEmits<{
   rollback: [];
 }>();
 
+const picker = ref<HTMLInputElement | null>(null);
 const selectedFile = ref<File | null>(null);
 const localMd5 = ref('');
 const uploading = ref(false);
 const progressPct = ref(0);
+const speed = ref('');
 const msg = ref('');
 const msgErr = ref(false);
 
@@ -87,15 +89,29 @@ async function handleUpload() {
   progressPct.value = 0;
   setMsg('正在上传并写入备用分区，请勿断电…');
   try {
-    await uploadOtaFirmware(file, localMd5.value, (pct) => {
-      progressPct.value = pct;
+    // 首个成功回执可能包含上次写入的数据，不能把它算进本次平均速度。
+    let base: number | undefined;
+    let started = 0;
+    speed.value = '';
+    await uploadOtaFirmware(file, localMd5.value, (bytes, retry) => {
+      progressPct.value = Math.floor(bytes * 100 / file.size);
+      if (retry) {
+        setMsg(`连接中断，正在重试 ${retry}/5，请勿断电…`);
+        return;
+      }
+      if (base === undefined) {
+        base = bytes;
+        started = performance.now();
+      } else {
+        speed.value = `${((bytes - base) / 1024 * 1000 / Math.max(1, performance.now() - started)).toFixed(1)} KiB/s`;
+      }
+      setMsg(bytes === file.size ? '接收完成，正在校验…' : '正在写入备用分区，请勿断电…');
     }, props.isMock);
     setMsg(
       props.isMock
         ? '模拟升级完成（真实设备会自动重启并进入 15 秒试运行）'
         : '升级成功，设备约 1.5 秒后重启；请稍候 8 秒自动重连…',
     );
-    selectedFile.value = null;
     if (!props.isMock) {
       window.setTimeout(() => window.location.reload(), 9000);
     }
@@ -103,6 +119,9 @@ async function handleUpload() {
     setMsg(err instanceof Error ? err.message : '升级失败', true);
     emit('refresh');
   } finally {
+    // 同一文件再次选择也要触发 change，重新计算 MD5 后再请求恢复。
+    if (picker.value) picker.value.value = '';
+    selectedFile.value = null;
     uploading.value = false;
   }
 }
@@ -142,14 +161,14 @@ function handleRollbackClick() {
 
     <label class="file-picker">
       <span class="field-label">选择 firmware.bin（最大 {{ formatSize(status?.targetSlotBytes ?? 4194304) }}）</span>
-      <input type="file" accept=".bin" :disabled="uploading" @change="onFilePick" />
+      <input type="file" accept=".bin" :disabled="uploading" @change="onFilePick" ref="picker" />
     </label>
 
     <div v-if="uploading || progressPct > 0" class="prog-wrap">
       <div class="prog-track">
         <div class="prog-fill" :style="{ width: `${progressPct}%` }" />
       </div>
-      <span class="muted">{{ progressPct }}%</span>
+      <span class="muted">已确认 {{ progressPct }}% {{ speed }}</span>
     </div>
 
     <p v-if="msg" :class="['ota-msg', { err: msgErr }]">{{ msg }}</p>

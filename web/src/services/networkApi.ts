@@ -8,6 +8,7 @@ import type {
   WifiRequest,
   WifiScanResponse,
 } from '../types/network';
+import { deviceRequest } from './deviceRequest.ts';
 import { WIFI_LIMIT } from '../types/network';
 import { DEMO_NETWORK } from './mockData';
 import { isPreviewQueryEnabled } from './deviceApi';
@@ -41,7 +42,9 @@ let mockWeather: WeatherConfigResponse = {
     longitude: 116.4074,
     hasAmapKey: false,
     amapKeyMask: '',
-    hasMojiUrl: false,
+    tencentProvince: '',
+    tencentCity: '',
+    tencentCounty: '',
     hasCustomCa: false,
     builtinRootCaCount: 5,
   },
@@ -73,7 +76,7 @@ let mockWeather: WeatherConfigResponse = {
 export async function loadNetworkStatus(): Promise<NetworkStatus> {
   if (isPreviewQueryEnabled()) return { ...mockNet };
   try {
-    const res = await fetch('/api/network/status', { headers: { Accept: 'application/json' } });
+    const res = await deviceRequest('/api/network/status', { headers: { Accept: 'application/json' } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as NetworkStatus;
   } catch {
@@ -92,7 +95,7 @@ export async function scanWifiNetworks(forceMock: boolean): Promise<WifiScanResp
       ],
     };
   }
-  const res = await fetch('/api/network/scan', { headers: { Accept: 'application/json' } });
+  const res = await deviceRequest('/api/network/scan', { headers: { Accept: 'application/json' } });
   if (!res.ok && res.status !== 202) throw new Error(`扫描失败（HTTP ${res.status}）`);
   return (await res.json()) as WifiScanResponse;
 }
@@ -135,7 +138,7 @@ export async function updateWifi(payload: WifiRequest, forceMock: boolean): Prom
     };
     return { ...mockNet };
   }
-  const res = await fetch('/api/network/wifi', {
+  const res = await deviceRequest('/api/network/wifi', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(payload),
@@ -157,7 +160,7 @@ export async function togglePortalQr(
     mockNet = { ...mockNet, showingQr: showQr, apActive: showQr ? true : mockNet.apActive };
     return { ...mockNet };
   }
-  const res = await fetch('/api/network/portal', {
+  const res = await deviceRequest('/api/network/portal', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ showQr, durationSeconds }),
@@ -169,7 +172,7 @@ export async function togglePortalQr(
 export async function loadWeatherConfig(): Promise<WeatherConfigResponse> {
   if (isPreviewQueryEnabled()) return structuredClone(mockWeather);
   try {
-    const res = await fetch('/api/weather/config', { headers: { Accept: 'application/json' } });
+    const res = await deviceRequest('/api/weather/config', { headers: { Accept: 'application/json' } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as WeatherConfigResponse;
   } catch {
@@ -181,7 +184,20 @@ export async function saveWeatherConfig(
   payload: WeatherUpdate,
   forceMock: boolean,
 ): Promise<WeatherConfigResponse> {
+  // 固件按 UTF-8 字节分配空间；例如传 tencentCounty: '' 是清除，省略则保留。
+  payload = { ...payload };
+  for (const key of ['tencentProvince', 'tencentCity', 'tencentCounty'] as const) {
+    const raw = payload[key];
+    if (raw === undefined) continue;
+    if (typeof raw !== 'string' || /[\x00-\x1f\x7f-\x9f]/.test(raw) || new TextEncoder().encode(raw.trim()).length > 63) {
+      throw new Error('省、市、区县各限 63 字节，不能含控制字符');
+    }
+    payload[key] = raw.trim();
+  }
   if (forceMock || isPreviewQueryEnabled()) {
+    const tencentProvince = payload.tencentProvince ?? mockWeather.config.tencentProvince;
+    const tencentCity = payload.tencentCity ?? mockWeather.config.tencentCity;
+    if (payload.provider === 'tencent' && (!tencentProvince || !tencentCity)) throw new Error('请填写省份和城市');
     mockWeather.config = {
       ...mockWeather.config,
       provider: payload.provider,
@@ -196,13 +212,16 @@ export async function saveWeatherConfig(
         : payload.amapKey
           ? `****${payload.amapKey.slice(-4)}`
           : mockWeather.config.amapKeyMask,
-      hasMojiUrl: !payload.clearMojiUrl && (Boolean(payload.mojiUrl) || mockWeather.config.hasMojiUrl),
+      tencentProvince,
+      tencentCity,
+      tencentCounty: payload.tencentCounty ?? mockWeather.config.tencentCounty,
     };
     mockWeather.state.provider = payload.provider;
-    mockWeather.state.cityName = payload.cityName;
+    mockWeather.state.cityName = payload.provider === 'tencent' ? mockWeather.config.tencentCounty || tencentCity : payload.cityName;
+    mockWeather.state.updatedEpoch = Math.floor(Date.now() / 1000);
     return structuredClone(mockWeather);
   }
-  const res = await fetch('/api/weather/config', {
+  const res = await deviceRequest('/api/weather/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(payload),
@@ -216,7 +235,7 @@ export async function triggerWeatherRefresh(forceMock: boolean): Promise<Weather
     mockWeather.state.updatedEpoch = Math.floor(Date.now() / 1000);
     return structuredClone(mockWeather);
   }
-  const res = await fetch('/api/weather/refresh', {
+  const res = await deviceRequest('/api/weather/refresh', {
     method: 'POST',
     headers: { Accept: 'application/json' },
   });
@@ -232,7 +251,7 @@ export async function saveCustomCaPem(
     mockWeather.config.hasCustomCa = Boolean(pem && pem.trim().length > 0);
     return structuredClone(mockWeather);
   }
-  const res = await fetch('/api/weather/ca', {
+  const res = await deviceRequest('/api/weather/ca', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ pem }),

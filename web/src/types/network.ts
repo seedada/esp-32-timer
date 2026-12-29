@@ -3,7 +3,7 @@
  */
 import type { WeatherIconId } from './ui';
 
-export type WeatherProvider = 'openmeteo' | 'amap' | 'moji';
+export type WeatherProvider = 'openmeteo' | 'amap' | 'tencent';
 
 export const WIFI_LIMIT = 5;
 
@@ -49,17 +49,20 @@ export interface WeatherConfig {
   longitude: number;
   hasAmapKey: boolean;
   amapKeyMask: string;
-  hasMojiUrl: boolean;
+  tencentProvince: string;
+  tencentCity: string;
+  tencentCounty: string;
   hasCustomCa: boolean;
   builtinRootCaCount: number;
 }
 
-/** 地址只用于写入；例如切换天气源时省略 mojiUrl，删除时传 clearMojiUrl: true。 */
+/** 切换来源时省略腾讯地区字段以保留原值；例如 tencentCounty: '' 表示清除区县。 */
 export interface WeatherUpdate extends Pick<WeatherConfig, 'provider' | 'cityName' | 'latitude' | 'longitude'> {
   amapKey?: string;
   clearAmapKey?: boolean;
-  mojiUrl?: string;
-  clearMojiUrl?: boolean;
+  tencentProvince?: string;
+  tencentCity?: string;
+  tencentCounty?: string;
 }
 
 export interface WeatherForecastState {

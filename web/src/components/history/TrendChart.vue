@@ -1,285 +1,84 @@
 <script setup lang="ts">
-/**
- * 功能：零依赖自适应原生 SVG 折线图，用于严格控制在 75 KiB Gzip 网页预算内展示历史趋势。
- * 约束：缺测点（null）自然断线绝不补零；不使用装饰性横线分隔卡片区块。
- */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { trend, type Field } from '../../utils/trend';
+import type { HistorySamplePoint } from '../../types/history';
 
-export interface ChartSeriesItem {
-  name: string;
-  color: string;
-  values: Array<number | null>;
-}
-
-const props = defineProps<{
-  title: string;
-  unit: string;
-  labels: string[];
-  series: ChartSeriesItem[];
-  emptyText?: string;
-}>();
-
-const W = 560;
-const H = 164;
-const PAD_L = 42;
-const PAD_R = 14;
-const PAD_T = 16;
-const PAD_B = 26;
-
-const activeIdx = ref<number | null>(null);
-
-const allValid = computed(() => {
-  const vals: number[] = [];
-  for (const s of props.series) {
-    for (const v of s.values) {
-      if (v !== null && Number.isFinite(v)) vals.push(v);
-    }
-  }
-  return vals;
+/** rows 为时间升序记录，keys 依次为室内、室外。例：温度传 ['indoorC','outdoorC']。
+ * step、interval 均以毫秒计。断电形成的长空档不能用直线连接成连续观测。 */
+const props = defineProps<{ rows: HistorySamplePoint[]; keys: Field[]; title: string; unit: string; step: number; interval: number }>();
+const cursor = ref(-1);
+const lines = computed(() => props.keys.map((key,i) => ({
+  ...trend(props.rows,key,props.step), name: i ? '室外' : '室内', color: props.keys.length === 1 ? '#57e1bc' : i ? '#65c3ff' : '#ffad86',
+})).filter(s => s.points.length));
+watch(lines, () => cursor.value = -1);
+const times = computed(() => lines.value[0]?.points.map(p => p[0]) ?? []);
+const range = computed(() => {
+  const lo = Math.min(...lines.value.map(s => s.min));
+  const hi = Math.max(...lines.value.map(s => s.max));
+  const pad = Math.max((hi-lo)*.12, props.unit === 'kPa' ? .01 : .5);
+  return [lo-pad,hi+pad];
 });
-
-const bounds = computed(() => {
-  const vals = allValid.value;
-  if (vals.length === 0) return { min: 0, max: 1 };
-  let min = Math.min(...vals);
-  let max = Math.max(...vals);
-  if (min === max) {
-    min -= 1;
-    max += 1;
-  } else {
-    const pad = (max - min) * 0.14;
-    min -= pad;
-    max += pad;
-  }
-  return { min, max };
-});
-
-function xOf(idx: number): number {
-  const count = props.labels.length;
-  if (count <= 1) return PAD_L + (W - PAD_L - PAD_R) / 2;
-  return PAD_L + (idx / (count - 1)) * (W - PAD_L - PAD_R);
+function x(t:number) {
+  const a = times.value;
+  return a.length < 2 ? 500 : 5+990*(t-a[0])/(a[a.length-1]-a[0]);
 }
-
-function yOf(val: number): number {
-  const { min, max } = bounds.value;
-  const ratio = (val - min) / (max - min);
-  return H - PAD_B - ratio * (H - PAD_T - PAD_B);
-}
-
-const paths = computed(() =>
-  props.series.map((s) => {
-    let d = '';
-    let drawing = false;
-    for (let i = 0; i < s.values.length; i++) {
-      const v = s.values[i];
-      if (v === null || !Number.isFinite(v)) {
-        drawing = false;
-        continue;
-      }
-      const x = xOf(i).toFixed(1);
-      const y = yOf(v).toFixed(1);
-      d += drawing ? ` L${x},${y}` : ` M${x},${y}`;
-      drawing = true;
-    }
-    return { name: s.name, color: s.color, d: d.trim() };
-  }),
-);
-
-const shortLabels = computed(() => {
-  const n = props.labels.length;
-  if (n === 0) return [];
-  const picks = n <= 3 ? props.labels.map((_, i) => i) : [0, Math.floor((n - 1) / 2), n - 1];
-  return picks.map((idx) => ({
-    x: xOf(idx),
-    text: (props.labels[idx] || '').slice(5, 16) || props.labels[idx],
-  }));
-});
-
-function formatNum(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '--';
-  return `${Math.round(v * 100) / 100} ${props.unit}`;
-}
-
-function handlePointer(event: MouseEvent | TouchEvent) {
-  const count = props.labels.length;
-  if (count === 0) return;
-  const svg = event.currentTarget as SVGSVGElement | null;
-  if (!svg) return;
-  const rect = svg.getBoundingClientRect();
-  const clientX = 'touches' in event ? event.touches[0]?.clientX ?? rect.left : event.clientX;
-  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-  const svgX = ratio * W;
-  const norm = (svgX - PAD_L) / Math.max(1, W - PAD_L - PAD_R);
-  activeIdx.value = Math.max(0, Math.min(count - 1, Math.round(norm * Math.max(0, count - 1))));
+function y(v:number) { return 150*(range.value[1]-v)/(range.value[1]-range.value[0]); }
+function fmt(v:number|null) { return v == null ? '—' : v.toFixed(props.unit === 'kPa' ? 2 : 1); }
+function label(t:number) { return new Date(t).toISOString().slice(5,16).replace('T',' '); }
+// 单独的样本也要可见，零长度圆头线段不用为每个点创建 DOM 节点。
+const paths = computed(() => lines.value.map(s => {
+  let last = -Infinity;
+  // 老文件的采样周期可能不同于当前设置；相邻两段都更长时按局部周期画线。
+  return s.points.map(([t,v],i) => {
+    if (v === null) { last = -Infinity; return ''; }
+    const before = last - (s.points[i-2]?.[0] ?? last);
+    const after = (s.points[i+1]?.[0] ?? t) - t;
+    const cadence = [before,after].find(d => d>0 && Math.abs(d-(t-last))<d*.1);
+    const gap = t-last > Math.max(props.step,props.interval,cadence ?? 0)*1.6;
+    last = t;
+    return `${gap?'M':'L'}${x(t).toFixed(2)} ${y(v).toFixed(2)}${gap?'h0':''}`;
+  }).join('');
+}));
+/** 将触摸或鼠标位置按真实时间吸附到最近的点，例如中间缺一小时也不会错位。 */
+function locate(e:PointerEvent) {
+  const rect = (e.currentTarget as Element).getBoundingClientRect();
+  const pos = (e.clientX-rect.left)*1000/rect.width;
+  cursor.value = times.value.reduce((best,t,i) => Math.abs(x(t)-pos)<Math.abs(x(times.value[best])-pos)?i:best,0);
 }
 </script>
-
 <template>
-  <div class="chart-card">
-    <div class="chart-head">
-      <div class="chart-title">{{ title }}</div>
+  <article class="card" v-if="lines.length || unit !== 'kPa'">
+    <div class="card-head">
+      <h2 class="card-title">{{ title }} <small>{{ unit }}</small></h2>
+      <span v-if="cursor>=0">{{ label(times[cursor]) }}</span>
+      <small v-else>{{ step ? `每 ${step/3600000} 小时均值` : '原始采样' }}</small>
+    </div>
+    <p v-if="!lines.length" class="muted">这段时间没有{{ title }}记录</p>
+    <template v-else>
       <div class="legend">
-        <span v-for="s in series" :key="s.name" class="legend-item">
-          <i class="dot" :style="{ background: s.color }" />
-          {{ s.name }}
+        <span v-for="s in lines" :key="s.name">
+          <b :style="{color:s.color}">● {{ s.name }}</b>
+          <template v-if="cursor<0"> 最高 {{ fmt(s.max) }}　最低 {{ fmt(s.min) }}　平均 {{ fmt(s.avg) }}</template>
+          <b v-else> {{ fmt(s.points[cursor][1]) }} {{ unit }}</b>
         </span>
       </div>
-    </div>
-
-    <div v-if="allValid.length === 0" class="chart-empty">
-      {{ emptyText || '暂无有效数据点' }}
-    </div>
-    <template v-else>
-      <svg
-        class="chart-svg"
-        :viewBox="`0 0 ${W} ${H}`"
-        role="img"
-        :aria-label="title"
-        @mousemove="handlePointer"
-        @touchstart.passive="handlePointer"
-        @touchmove.passive="handlePointer"
-        @mouseleave="activeIdx = null"
-      >
-        <rect :x="PAD_L" :y="PAD_T" :width="W - PAD_L - PAD_R" :height="H - PAD_T - PAD_B" rx="10" class="plot-bg" />
-        <text :x="PAD_L - 6" :y="PAD_T + 9" text-anchor="end" class="axis-txt">{{ bounds.max.toFixed(1) }}</text>
-        <text :x="PAD_L - 6" :y="H - PAD_B" text-anchor="end" class="axis-txt">{{ bounds.min.toFixed(1) }}</text>
-        <path
-          v-for="p in paths"
-          :key="p.name"
-          :d="p.d"
-          :stroke="p.color"
-          stroke-width="2.4"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          fill="none"
-        />
-        <template v-if="activeIdx !== null">
-          <line
-            :x1="xOf(activeIdx)"
-            :y1="PAD_T"
-            :x2="xOf(activeIdx)"
-            :y2="H - PAD_B"
-            stroke="#94a3b8"
-            stroke-width="1"
-            stroke-dasharray="3 3"
-          />
-          <circle
-            v-for="s in series"
-            :key="`${s.name}-pt`"
-            v-show="s.values[activeIdx] !== null && s.values[activeIdx] !== undefined"
-            :cx="xOf(activeIdx)"
-            :cy="yOf(s.values[activeIdx] ?? 0)"
-            r="4"
-            :fill="s.color"
-            stroke="#fff"
-            stroke-width="1.6"
-          />
-        </template>
-        <text
-          v-for="(lbl, idx) in shortLabels"
-          :key="idx"
-          :x="lbl.x"
-          :y="H - 8"
-          :text-anchor="idx === 0 ? 'start' : idx === shortLabels.length - 1 ? 'end' : 'middle'"
-          class="axis-txt"
-        >
-          {{ lbl.text }}
-        </text>
-      </svg>
-
-      <div v-if="activeIdx !== null" class="tooltip-row">
-        <span class="tip-time">{{ labels[activeIdx] }}</span>
-        <span v-for="s in series" :key="`${s.name}-tip`" class="tip-val" :style="{ color: s.color }">
-          {{ s.name }}：{{ formatNum(s.values[activeIdx]) }}
-        </span>
+      <div class="plot">
+        <div class="scale"><span v-for="f in [1,.5,0]" :key="f">{{ fmt(range[0]+(range[1]-range[0])*f) }}</span></div>
+        <svg viewBox="0 0 1000 150" preserveAspectRatio="none" :aria-label="title" @pointerdown="locate" @pointermove="locate" @pointerup="$event.pointerType === 'touch' && (cursor=-1)" @pointerleave="cursor=-1" @pointercancel="cursor=-1">
+          <path v-for="(d,i) in paths" :key="i" :d="d" :stroke="lines[i].color" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+          <path v-if="cursor>=0" :d="`M${x(times[cursor])} 0v150`" stroke="#ffffffaa" vector-effect="non-scaling-stroke"/>
+        </svg>
+        <div class="ticks"><span v-for="f in (times.length===1?[0]:[0,.5,1])" :key="f">{{ label(times[0]+(times[times.length-1]-times[0])*f) }}</span></div>
       </div>
     </template>
-  </div>
+  </article>
 </template>
-
 <style scoped>
-.chart-card {
-  background: var(--bg-canvas);
-  border-radius: var(--radius-md);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.chart-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.chart-title {
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-}
-
-.chart-svg {
-  width: 100%;
-  height: auto;
-  display: block;
-  touch-action: pan-y;
-}
-
-.plot-bg {
-  fill: var(--bg-canvas);
-}
-
-.axis-txt {
-  fill: var(--text-secondary);
-  font-size: 10px;
-}
-
-.chart-empty {
-  padding: 20px 10px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.tooltip-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  background: var(--bg-card);
-  border-radius: 10px;
-  padding: 6px 10px;
-}
-
-.tip-time {
-  color: var(--text-secondary);
-  font-weight: 600;
-}
-
-.tip-val {
-  font-weight: 700;
-}
+.legend,.scale,.ticks{display:flex;justify-content:space-between;color:var(--text-secondary);font-size:12px}
+.legend{flex-wrap:wrap;gap:8px 32px;justify-content:flex-start;font-size:13px}
+.plot{display:grid;grid-template-columns:auto 1fr;gap:10px}
+.scale{flex-direction:column;text-align:right}
+svg{width:100%;height:150px;touch-action:pan-y;cursor:crosshair;background:linear-gradient(#61baff09,#61baff00)}
+.ticks{grid-column:2}
+@media(max-width:550px){.ticks span:nth-child(2){display:none}.legend{font-size:12px}}
 </style>

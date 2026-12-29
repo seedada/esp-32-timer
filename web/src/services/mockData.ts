@@ -65,14 +65,14 @@ export const MOCK_SYSTEM_INFO: SystemInfo = {
   },
   sensor: {
     detected: true,
-    model: 'BMP280',
+    model: 'BMP280+DHT22',
     dhtPin: 32,
-    dhtType: 0,
-    dhtStatus: 'timeout',
+    dhtType: 22,
+    dhtStatus: 'ok',
     i2cAddressHex: '0x76',
     scannedAddresses: ['0x76'],
     temperatureC: 23.4,
-    humidityPct: null,
+    humidityPct: 56,
     pressureKpa: 101.28,
   },
 };

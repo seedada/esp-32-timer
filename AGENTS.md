@@ -6,7 +6,7 @@
 
 - 默认只做本地构建、模拟和离线预检。未经明确授权，不枚举或打开串口，不读写设备，不发起 OTA、回滚、复位或擦除。构建成功不代表获准烧录。
 - 启动开发服务器前检查 `VITE_DEVICE_HOST` 和本地环境配置。代理会转发 `/api` 的读写请求；未配置时使用模拟数据。纯预览使用 `?preview=1`，不要用真实凭据测试。
-- 网页 OTA 只接收兼容的 `dist/firmware.bin`。首次串口安装涉及四个镜像，必须另行确认设备、串口和基础 MAC。遵循 README 的备份与校验流程，不绕过 `scripts/flash.py` 的保护。
+- 网页 OTA 只接收兼容的 `dist/firmware.bin`。旧版首次升级仍走旧页面；新页面按 `start → chunk → finish` 串行提交，分片 16 KiB，短断网先用 `resume` 查设备确认偏移，每片最多重试 5 次。相同大小及 MD5 在同次开机、会话空闲未满 180 秒时可续传，最终确认丢失不能自动重刷。离线模拟运行 `python -X utf8 tests/test_ota.py`。首次串口安装涉及四个镜像，必须另行确认设备、串口和基础 MAC。遵循 README 的备份与校验流程，不绕过 `scripts/flash.py` 的保护。
 - 不输出或提交 Wi-Fi 密码、天气密钥、本地环境文件、整片备份及设备标识。未经授权不提交、推送或发布。
 - [MIT 许可证](LICENSE) 只覆盖项目有权授权的原创代码与文档。本副本使用 Barlow Medium 76/38px 和 Noto Sans SC Regular 18px，保留字库目录中的两份 OFL 许可。`firmware/include/hardware/ili9486_init.h` 移植自 LovyanGFX，源码和二进制分发都须随附 `firmware/licenses/LovyanGFX.txt`。旧版归档含来源授权未核实的初始化，不得混入新包。
 - 依赖、预编译 SDK、内嵌资源或发布镜像变化时，按链接映射复核 [第三方声明](THIRD_PARTY_NOTICES.md) 和 `licenses/`。源码及固件分开验收，按 [Arduino LGPL 清单](ARDUINO_LGPL.md) 准备对应源码和重新链接材料；不得仅凭测试成功宣称可发布。
@@ -35,6 +35,8 @@ python -X utf8 scripts/test.py
 python -X utf8 scripts/flash.py --dry-run
 ```
 
+- 仅诊断版将构建命令换为 `python -X utf8 scripts/build.py --diagnostic`，随后照常测试及预检。确认 `dist/firmware.bin` 包含 `/diag` 和“响应诊断”，普通版不得包含。只读页面按需刷新，固定类别，不保存 URI、参数或请求体。首字节等待、连接占用跨轮询统计，空轮询不能计为请求。
+- 两种构建均用 `firmware/tools/http_receive.py` 在构建目录适配锁定的 WebServer 解析器。升级框架须复核源摘要、首字节状态和中止回调，运行 `tests/test_http_wait.py` 检查链接及接收时限（空闲 1.5 秒、总计 10 秒），不直接修改共享 SDK。
 - 完整构建准备 `.venv/`、生成资源、编译并校验 `dist/`。仅生成 `web/dist/` 不会更新固件。依赖锁文件变化后重新安装前端依赖。
 - `scripts/test.py` 自动发现 `tests/test_*.py`，依赖完整构建的工具链和产物。若自定义 `PLATFORMIO_CORE_DIR`，构建和测试须指向同一位置。烧录测试使用内存模拟器。
 - `--dry-run` 只检查本地镜像和报告，不能验证接线、芯片、实际显示或写入结果。汇报时区分模拟通过、构建通过和真机实测。

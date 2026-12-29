@@ -4,7 +4,7 @@
  * 设计约束：纯白圆角卡片 + 留白分层，无装饰性横线；接口不回传 Wi-Fi 密码与高德 Key 原文。
  */
 import { computed, ref, watch } from 'vue';
-import { copyTextSafe, normalizeCityQuery, searchCities } from '../../services/citySearch';
+import { normalizeCityQuery, searchCities } from '../../services/citySearch';
 import {
   CITY_PRESETS,
   WIFI_LIMIT,
@@ -33,7 +33,7 @@ const emit = defineEmits<{
   scan: [];
   'update-wifi': [payload: WifiRequest];
   'toggle-qr': [showQr: boolean];
-  'save-weather': [payload: WeatherUpdate];
+  'save-weather': [payload: WeatherUpdate, saved: () => void];
   refresh: [];
   'save-ca': [pem: string | null];
 }>();
@@ -52,20 +52,13 @@ const cityResults = ref<CitySearchResult[]>([]);
 const cityHint = ref('');
 const cityHintError = ref(false);
 const amapKeyInput = ref('');
-const mojiUrlDraft = ref('');
-const clearMojiUrl = ref(false);
-
-watch(providerDraft, () => {
-  // 切走后再保存其他天气源，不能提交隐藏的地址或删除意图。
-  mojiUrlDraft.value = '';
-  clearMojiUrl.value = false;
-});
-const copiedTarget = ref('');
+const tencentProvince = ref('');
+const tencentCity = ref('');
+const tencentCounty = ref('');
 const caOpen = ref(false);
 const caInput = ref('');
 
-const MOJI_PREFIX = 'https://tianqi.moji.com/weather/china/';
-const MOJI_EXAMPLE = 'https://tianqi.moji.com/weather/china/guangxi/liuzhou';
+const missingRegion = computed(() => providerDraft.value === 'tencent' && (!tencentProvince.value.trim() || !tencentCity.value.trim()));
 const QUICK_CITIES = ['北京', '上海', '广州', '深圳', '杭州', '成都', '武汉', '柳州'];
 
 watch(
@@ -78,15 +71,18 @@ watch(
 
 watch(
   () => props.weather?.config,
-  (cfg) => {
-    if (!cfg) return;
+  (cfg, previous) => {
+    // 例如手动刷新也会返回完整配置，只在首次加载时填表，以免覆盖未保存的编辑。
+    if (!cfg || previous) return;
+    tencentProvince.value = cfg.tencentProvince;
+    tencentCity.value = cfg.tencentCity;
+    tencentCounty.value = cfg.tencentCounty;
     providerDraft.value = cfg.provider;
     cityDraft.value = cfg.cityName;
     resolvedCityName.value = cfg.cityName;
     latDraft.value = cfg.latitude;
     lonDraft.value = cfg.longitude;
     coordsManuallyEdited.value = false;
-    // 轮询只更新配置状态，不用设备数据回填正在编辑的私人地址。
   },
   { immediate: true },
 );
@@ -171,16 +167,6 @@ async function lookupCity(): Promise<boolean> {
   }
 }
 
-async function copyHint(text: string, key: string) {
-  const ok = await copyTextSafe(text);
-  copiedTarget.value = ok ? key : 'fail';
-  window.setTimeout(() => {
-    if (copiedTarget.value === key || copiedTarget.value === 'fail') {
-      copiedTarget.value = '';
-    }
-  }, 1800);
-}
-
 // 例如从家庭网络改选访客网络时，不能把刚输入的家庭密码提交给另一个 SSID。
 watch(ssidInput, () => { passwordInput.value = ''; });
 const savedWifi = computed(() => {
@@ -209,13 +195,29 @@ function submitWifi() {
 }
 
 async function submitWeather() {
+  const cfg = props.weather?.config;
+  if (!cfg || missingRegion.value) return;
+  const provider = providerDraft.value;
+  if (provider === 'tencent') {
+    // 腾讯不使用坐标，沿用设备原值，避免把另一来源未保存的城市草稿一并写入。
+    emit('save-weather', {
+      provider, cityName: cfg.cityName, latitude: cfg.latitude, longitude: cfg.longitude,
+      tencentProvince: tencentProvince.value,
+      tencentCity: tencentCity.value,
+      tencentCounty: tencentCounty.value,
+    }, () => {
+      tencentProvince.value = tencentProvince.value.trim();
+      tencentCity.value = tencentCity.value.trim();
+      tencentCounty.value = tencentCounty.value.trim();
+    });
+    return;
+  }
   let finalCity = cityDraft.value.trim() || '本地';
   let finalLat = Number(latDraft.value);
   let finalLon = Number(lonDraft.value);
 
   // 仅在用户未手改经纬度时才自动查找新城市坐标，避免覆盖手工填写的值
   if (
-    (providerDraft.value === 'openmeteo' || providerDraft.value === 'amap') &&
     cityNeedsResolve.value &&
     !coordsManuallyEdited.value
   ) {
@@ -237,7 +239,6 @@ async function submitWeather() {
   }
 
   if (
-    (providerDraft.value === 'openmeteo' || providerDraft.value === 'amap') &&
     (latDraft.value === ('' as unknown as number) ||
       lonDraft.value === ('' as unknown as number) ||
       !Number.isFinite(finalLat) ||
@@ -249,18 +250,16 @@ async function submitWeather() {
     return;
   }
 
+  const amapKey = provider === 'amap' ? amapKeyInput.value.trim() : '';
   emit('save-weather', {
-    provider: providerDraft.value,
+    provider,
     cityName: finalCity,
     latitude: finalLat,
     longitude: finalLon,
-    amapKey: amapKeyInput.value.trim() || undefined,
-    mojiUrl: clearMojiUrl.value ? undefined : mojiUrlDraft.value.trim() || undefined,
-    clearMojiUrl: clearMojiUrl.value || undefined,
+    amapKey: amapKey || undefined,
+  }, () => {
+    if (amapKey === amapKeyInput.value.trim()) amapKeyInput.value = '';
   });
-  mojiUrlDraft.value = '';
-  clearMojiUrl.value = false;
-  amapKeyInput.value = '';
 }
 </script>
 
@@ -389,15 +388,15 @@ async function submitWeather() {
         </button>
         <button
           type="button"
-          :class="['seg-btn', { active: providerDraft === 'moji' }]"
-          @click="providerDraft = 'moji'"
+          :class="['seg-btn', { active: providerDraft === 'tencent' }]"
+          @click="providerDraft = 'tencent'"
         >
-          墨迹（流式）
+          腾讯天气
         </button>
       </div>
 
       <p v-if="providerDraft === 'openmeteo'" class="muted">
-        Open-Meteo 为免 Key 海外接口，国内网络同步可能较慢（约 3–6 秒）；追求秒级刷新可切到「墨迹（流式）」或填入免费 Key 用「高德」。
+        Open-Meteo 免 Key，国内网络同步可能较慢。
       </p>
 
       <div v-if="providerDraft === 'openmeteo' || providerDraft === 'amap'" class="form-stack">
@@ -483,45 +482,24 @@ async function submitWeather() {
         <input v-model="amapKeyInput" type="password" class="text-input" placeholder="留空保持原有 Key" />
       </div>
 
-      <template v-if="providerDraft === 'moji'">
-        <div class="field-box">
-          <span class="field-label">墨迹天气城市页地址（流式低内存解析）</span>
-          <input
-            v-model="mojiUrlDraft"
-            type="password"
-            autocomplete="new-password"
-            :disabled="clearMojiUrl"
-            class="text-input"
-            :placeholder="weather?.config.hasMojiUrl ? '已保存，留空保留原地址' : '粘贴城市页 https:// 地址'"
-          />
-          <label v-if="weather?.config.hasMojiUrl" class="muted">
-            <input v-model="clearMojiUrl" type="checkbox" /> 保存时清除已存地址
-          </label>
-        </div>
-
-        <div class="hint-panel">
-          <p class="hint-title">地址格式与示例（可直接选中或点右侧复制）</p>
-          <div class="copy-row">
-            <code class="copy-code">{{ MOJI_PREFIX }}</code>
-            <button type="button" class="copy-btn" @click="copyHint(MOJI_PREFIX, 'prefix')">
-              {{ copiedTarget === 'prefix' ? '已复制' : '复制前缀' }}
-            </button>
-          </div>
-          <div class="copy-row">
-            <code class="copy-code">{{ MOJI_EXAMPLE }}</code>
-            <button type="button" class="copy-btn" @click="copyHint(MOJI_EXAMPLE, 'example')">
-              {{ copiedTarget === 'example' ? '已复制' : '复制示例' }}
-            </button>
-          </div>
-          <p class="muted">
-            仅允许官方前缀开头的地址；请将示例末尾换成你的「省份/城市」拼音。若对方改版会提示失败而不填充假数据。
-          </p>
-        </div>
-      </template>
+      <div v-if="providerDraft === 'tencent'" class="form-stack">
+        <label class="field-box">
+          <span class="field-label">省份（必填）</span>
+          <input v-model="tencentProvince" class="text-input" placeholder="例如：四川" required />
+        </label>
+        <label class="field-box">
+          <span class="field-label">城市（必填）</span>
+          <input v-model="tencentCity" class="text-input" placeholder="例如：成都" required />
+        </label>
+        <label class="field-box">
+          <span class="field-label">区县（选填）</span>
+          <input v-model="tencentCounty" class="text-input" placeholder="例如：成华区" />
+        </label>
+      </div>
 
       <div class="action-row spread">
         <button type="button" class="soft-btn" :disabled="busy" @click="emit('refresh')">立即刷新天气</button>
-        <button type="button" class="primary-btn" :disabled="busy" @click="submitWeather">保存天气设置</button>
+        <button type="button" class="primary-btn" :disabled="busy || !weather || missingRegion" @click="submitWeather">保存天气设置</button>
       </div>
     </article>
 
@@ -716,53 +694,6 @@ async function submitWeather() {
   padding: 4px 4px;
   margin-left: auto;
   white-space: nowrap;
-}
-
-.hint-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  background: var(--bg-canvas);
-  user-select: text;
-}
-
-.hint-title {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.copy-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--bg-card);
-}
-
-.copy-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  color: var(--text-primary);
-  word-break: break-all;
-  user-select: text;
-}
-
-.copy-btn {
-  flex-shrink: 0;
-  border: none;
-  border-radius: 8px;
-  padding: 5px 10px;
-  background: var(--bg-canvas);
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
 }
 
 .field-box {

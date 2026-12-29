@@ -1,4 +1,13 @@
 #include "ui/clock_renderer.h"
+#include "latency.h"
+
+#ifdef CLOCK_LATENCY
+// 只有主循环负责绘制。天气和预报内部也会跳过未变区域，不能按 render 调用次数计帧。
+static bool painted;
+#define CLOCK_PAINT() (painted = true)
+#else
+#define CLOCK_PAINT() ((void)0)
+#endif
 #include "net/qr_encoder.h"
 #include "ui/ui_fonts.h"
 #include "ui/ui_schedule.h"
@@ -76,14 +85,24 @@ void ClockRenderer::render(const ClockViewModel& vm, ThemeKind theme, bool force
   bool modeChanged = (vm.showQrOverlay != lastQrOverlay_);
   bool needFull = forceFull || !hasRendered_ || (theme != lastTheme_) || modeChanged;
 
+#ifdef CLOCK_LATENCY
+  painted = false;
+  CLOCK_TIME(Count);
+#endif
   if (vm.showQrOverlay) {
     bool qrPayloadChanged = strcmp(vm.qrPayload, lastVm_.qrPayload) != 0;
     if (needFull || qrPayloadChanged) {
+#ifdef CLOCK_LATENCY
+      timing.kind = latency::Full;
+#endif
       tft.fillScreen(pal.canvas);
       renderTopBar(vm, theme, pal);
       renderQrPairingView(vm, pal);
       renderIndoorCard(vm, pal, true);
     } else if (indoorChanged(vm, lastVm_)) {
+#ifdef CLOCK_LATENCY
+      timing.kind = latency::Partial;
+#endif
       renderIndoorCard(vm, pal, false);
     }
     unloadCurrentFont();
@@ -95,6 +114,9 @@ void ClockRenderer::render(const ClockViewModel& vm, ThemeKind theme, bool force
   }
 
   if (needFull) {
+#ifdef CLOCK_LATENCY
+    timing.kind = latency::Full;
+#endif
     tft.fillScreen(pal.canvas);
     renderTopBar(vm, theme, pal);
     renderClockCard(vm, pal, true);
@@ -137,6 +159,12 @@ void ClockRenderer::render(const ClockViewModel& vm, ThemeKind theme, bool force
     renderIndoorCard(vm, pal, false);
   }
   renderForecastCard(vm, pal, false);
+#ifdef CLOCK_LATENCY
+  if (painted || topChanged || clockFullChanged || indoorChanged(vm, lastVm_) ||
+      (vm.timeSynced && vm.showSeconds && vm.second != lastVm_.second && hasSecBox_)) {
+    timing.kind = latency::Partial;
+  }
+#endif
 
   unloadCurrentFont();
   lastVm_ = vm;
@@ -357,6 +385,7 @@ void ClockRenderer::renderWeatherCard(const ClockViewModel& vm, const ThemePalet
   const bool validityChanged = vm.weatherValid != lastVm_.weatherValid;
   if (fullCard || validityChanged || (vm.weatherValid && vm.weatherIcon != lastVm_.weatherIcon)) {
     const int16_t cx = r.x + r.w / 2;
+    CLOCK_PAINT();
     // 给太阳光线的抗锯齿边缘多留 3 像素，避免晴转阴后留下亮点。
     if (!fullCard) tft.fillRect(cx - 34, r.y + 18, 68, 68, pal.card);
     drawWeatherIcon(tft, vm.weatherValid ? vm.weatherIcon : WeatherIconId::Pending, cx, r.y + 52, 62, pal, pal.card);
@@ -365,15 +394,18 @@ void ClockRenderer::renderWeatherCard(const ClockViewModel& vm, const ThemePalet
     char tempBuf[16] = "--°";
     if (vm.weatherValid) snprintf(tempBuf, sizeof(tempBuf), "%d°", static_cast<int>(vm.outdoorTempC));
     loadFontExclusive(kFontSub40());
+    CLOCK_PAINT();
     renderWeatherLine(tempBuf, r.y + 116, 44, pal.textPrimary, pal.card, fullCard);
   }
   if (fullCard || validityChanged || strcmp(vm.weatherText, lastVm_.weatherText) != 0) {
     loadFontExclusive(kFontUiZh());
+    CLOCK_PAINT();
     renderWeatherLine(vm.weatherText, r.y + 150, 24, vm.weatherValid ? pal.textPrimary : pal.textSecondary,
                       pal.card, fullCard);
   }
   if (fullCard || strcmp(vm.weatherSubText, lastVm_.weatherSubText) != 0) {
     loadFontExclusive(kFontUiZh());
+    CLOCK_PAINT();
     renderWeatherLine(vm.weatherSubText, r.y + 174, 24, pal.textSecondary, pal.card, fullCard);
   }
 }
@@ -429,6 +461,7 @@ void ClockRenderer::renderForecastCard(const ClockViewModel& vm, const ThemePale
   for (int i = 0; i < 3; ++i) {
     const ForecastItem& item = vm.forecast[i];
     if (!fullCard && hadForecast && anyValid && forecastEqual(item, lastVm_.forecast[i])) continue;
+    CLOCK_PAINT();
     const int16_t cx = r.x + colW * i + colW / 2;
     // 图标与两行字的抗锯齿像素紧邻，按列更新，首尾列避开卡片下方圆角。
     const int16_t left = r.x + colW * i + (i == 0 ? r.r : 0);

@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "latency.h"
 #include "alarm/alarm_service.h"
 #include "hardware/hardware_manager.h"
 #include "net/network_manager.h"
@@ -45,9 +46,12 @@ void setup() {
  * 功能：主循环驱动外设与网络；OTA 上传/重启期间暂停天气与 TF 写入避免争抢 Flash 与堆内存。
  */
 void loop() {
+  CLOCK_TIME(Loop);
   hardware.tick(otaService.isBusy());
   network.tick();
   otaService.tick();
+  // 先接收排队请求，再判断是否允许采样：例如本次请求可能刚刚开启 OTA。
+  webServer.tick();
   if (!otaService.isBusy()) {
     alarmService.tick();
     weatherService.tick();
@@ -55,5 +59,5 @@ void loop() {
   }
   webServer.tick();
   uiManager.tick();
-  delay(2);
+  delay(1);
 }

@@ -1,6 +1,7 @@
 #include "storage/history_service.h"
 #include "hardware/tf_card_driver.h"
 #include <ArduinoJson.h>
+#include <algorithm>
 #include <FS.h>
 #include <Preferences.h>
 #include <time.h>
@@ -150,24 +151,25 @@ void HistoryService::persistConfig() const {
   prefs.end();
 }
 
-void HistoryService::formatMonthlyPath(uint32_t epoch, char* out, size_t outCap) const {
+void HistoryService::formatDailyPath(uint32_t epoch, char* out, size_t outCap) const {
   time_t t = static_cast<time_t>(epoch);
   struct tm info;
   localtime_r(&t, &info);
   snprintf(out,
            outCap,
-           "%s/log_%04d%02d.csv",
+           "%s/day_%04d%02d%02d.csv",
            kHistoryDirPath,
            info.tm_year + 1900,
-           info.tm_mon + 1);
+           info.tm_mon + 1,
+           info.tm_mday);
 }
 
 void HistoryService::refreshCurrentLogMeta() {
   time_t now = time(nullptr);
   if (now >= kMinValidEpoch) {
-    formatMonthlyPath(static_cast<uint32_t>(now), currentLogPath_, sizeof(currentLogPath_));
+    formatDailyPath(static_cast<uint32_t>(now), currentLogPath_, sizeof(currentLogPath_));
   } else {
-    strlcpy(currentLogPath_, "/clock_v2/log_pending.csv", sizeof(currentLogPath_));
+    strlcpy(currentLogPath_, "/clock_v2/day_pending.csv", sizeof(currentLogPath_));
   }
   currentLogBytes_ = 0;
   if (!tfCard.diagnostic().mounted || now < kMinValidEpoch) {
@@ -177,12 +179,11 @@ void HistoryService::refreshCurrentLogMeta() {
   if (!lock.locked()) {
     return;
   }
-  if (tfCard.exists(currentLogPath_)) {
-    File f = tfCard.open(currentLogPath_, FILE_READ);
-    if (f) {
-      currentLogBytes_ = static_cast<uint32_t>(f.size());
-      f.close();
-    }
+  // VFS 的 exists 也会打开文件。首次校时或跨日时只读一次，尚未创建的日志保持 0 字节。
+  File f = tfCard.open(currentLogPath_, FILE_READ);
+  if (f) {
+    currentLogBytes_ = static_cast<uint32_t>(f.size());
+    f.close();
   }
 }
 
@@ -241,8 +242,8 @@ bool HistoryService::updateConfig(bool hasWriteEnabled,
       tfCard.setLastWriteError("");
     }
   }
+  // 配置和自检都不改当天 CSV；日志大小由跨日检查和追加写入维护。
   persistConfig();
-  refreshCurrentLogMeta();
   return true;
 }
 
@@ -263,7 +264,6 @@ bool HistoryService::runProbe(String& errorOut) {
     lastWriteError_[0] = '\0';
   }
   persistConfig();
-  refreshCurrentLogMeta();
   return ok;
 }
 
@@ -275,9 +275,9 @@ void HistoryService::tick() {
   if (now < kMinValidEpoch) {
     return;
   }
-  // 校时完成或跨月时自动同步当月日志路径与文件大小，即使写入开关关闭也能显示真实占用
+  // 校时完成或跨日时自动同步当天日志路径与文件大小，即使写入开关关闭也能显示真实占用
   char expectedPath[32];
-  formatMonthlyPath(static_cast<uint32_t>(now), expectedPath, sizeof(expectedPath));
+  formatDailyPath(static_cast<uint32_t>(now), expectedPath, sizeof(expectedPath));
   if (strcmp(expectedPath, currentLogPath_) != 0) {
     refreshCurrentLogMeta();
   }
@@ -294,7 +294,8 @@ void HistoryService::tick() {
   bool hasOutdoor = ws.valid && ws.updatedEpoch > 0 && (now >= ws.updatedEpoch) &&
                     (now - ws.updatedEpoch <= 3600);
 
-  if (!sensor.hasTemperature && !sensor.hasPressure && !hasOutdoor) {
+  const bool hasIndoorHumidity = sensor.humidityValid();
+  if (!sensor.hasTemperature && !hasIndoorHumidity && !sensor.hasPressure && !hasOutdoor) {
     return;
   }
   hasSampled_ = true;
@@ -302,6 +303,7 @@ void HistoryService::tick() {
   HistorySample sample;
   sample.epoch = static_cast<uint32_t>(now);
   sample.indoorC = sensor.hasTemperature ? sensor.temperatureC : NAN;
+  sample.indoorHum = hasIndoorHumidity ? sensor.humidityPct : NAN;
   sample.pressureKpa = sensor.hasPressure ? sensor.pressureKpa : NAN;
   sample.outdoorC = hasOutdoor ? ws.tempC : NAN;
   sample.outdoorHum = (hasOutdoor && ws.hasHumidity) ? static_cast<float>(ws.humidityPct) : NAN;
@@ -318,13 +320,14 @@ bool HistoryService::appendSampleToTf(const HistorySample& sample, const char* w
     return false;
   }
   char path[32];
-  formatMonthlyPath(sample.epoch, path, sizeof(path));
+  formatDailyPath(sample.epoch, path, sizeof(path));
   strlcpy(currentLogPath_, path, sizeof(currentLogPath_));
 
   char timeBuf[24];
   formatLocalTime(sample.epoch, timeBuf);
-  char inTemp[16], outTemp[16], outHum[16], pres[16], safeDesc[40];
+  char inTemp[16], inHum[16], outTemp[16], outHum[16], pres[16], safeDesc[40];
   formatFloatOrEmpty(sample.indoorC, 1, inTemp, sizeof(inTemp));
+  formatFloatOrEmpty(sample.indoorHum, 1, inHum, sizeof(inHum));
   formatFloatOrEmpty(sample.outdoorC, 1, outTemp, sizeof(outTemp));
   formatFloatOrEmpty(sample.outdoorHum, 0, outHum, sizeof(outHum));
   formatFloatOrEmpty(sample.pressureKpa, 2, pres, sizeof(pres));
@@ -333,9 +336,10 @@ bool HistoryService::appendSampleToTf(const HistorySample& sample, const char* w
   char line[160];
   int lineLen = snprintf(line,
                          sizeof(line),
-                         "%s,%s,%s,%s,%s,%s\r\n",
+                         "%s,%s,%s,%s,%s,%s,%s\r\n",
                          timeBuf,
                          inTemp,
+                         inHum,
                          outTemp,
                          outHum,
                          pres,
@@ -360,9 +364,9 @@ bool HistoryService::appendSampleToTf(const HistorySample& sample, const char* w
         File check = tfCard.open(path, FILE_READ);
         uint32_t sz = check ? static_cast<uint32_t>(check.size()) : 0;
         if (check) check.close();
-        if (sz >= kHistoryMaxFileBytes) {
+        if (sz > kHistoryMaxFileBytes - static_cast<uint32_t>(lineLen)) {
           currentLogBytes_ = sz;
-          strlcpy(lastWriteError_, "当月日志已达 1MB 上限，请下载归档", sizeof(lastWriteError_));
+          strlcpy(lastWriteError_, "当天日志已达 1MB 上限，请下载归档", sizeof(lastWriteError_));
           return false;
         }
       }
@@ -411,6 +415,8 @@ void HistoryService::sendRamJson(WebServer& server) const {
     doc["time"] = timeBuf;
     if (isfinite(s.indoorC)) doc["indoorC"] = s.indoorC;
     else doc["indoorC"] = nullptr;
+    if (isfinite(s.indoorHum)) doc["indoorHum"] = s.indoorHum;
+    else doc["indoorHum"] = nullptr;
     if (isfinite(s.outdoorC)) doc["outdoorC"] = s.outdoorC;
     else doc["outdoorC"] = nullptr;
     if (isfinite(s.outdoorHum)) doc["outdoorHum"] = s.outdoorHum;
@@ -484,6 +490,79 @@ void HistoryService::sendFilesJson(WebServer& server) const {
   String body;
   serializeJson(doc, body);
   server.send(200, "application/json; charset=utf-8", body);
+}
+
+/**
+ * 功能：直接按文件名分段读卡，不受目录列表条数限制。按字节传输，跨段的中文和半行由网页拼接。
+ * 参数：server 为当前请求，rawPath 是相对路径，rawOffset 是十进制字节偏移。
+ * 用法：GET /api/history/chunk?path=clock_v2/day_20261222.csv&offset=0，按 X-Next-Offset 续读至 0。
+ */
+void HistoryService::sendCsvChunk(WebServer& server, const String& rawPath, const String& rawOffset) const {
+  char absPath[32];
+  bool isV2 = false;
+  if (rawPath.length() != strlen(rawPath.c_str()) || !isHistoryChunkPath(rawPath.c_str()) ||
+      !validateHistoryCsvPath(rawPath.c_str(), absPath, sizeof(absPath), isV2)) {
+    server.send(400, "application/json", "{\"error\":\"invalid_csv_path\"}");
+    return;
+  }
+  uint32_t offset = 0;
+  if (!rawOffset.length() || rawOffset.length() > 10) {
+    server.send(400, "application/json", "{\"error\":\"invalid_offset\"}");
+    return;
+  }
+  for (size_t i = 0; i < rawOffset.length(); ++i) {
+    const char c = rawOffset[i];
+    if (c < '0' || c > '9' || offset > (UINT32_MAX - (c - '0')) / 10U) {
+      server.send(400, "application/json", "{\"error\":\"invalid_offset\"}");
+      return;
+    }
+    offset = offset * 10U + (c - '0');
+  }
+  if (!tfCard.diagnostic().mounted) {
+    server.send(503, "application/json", "{\"error\":\"tf_not_mounted\"}");
+    return;
+  }
+  TfCardDriver::ScopedReadLock lock(tfCard, 2000);
+  if (!lock.locked()) {
+    server.send(503, "application/json", "{\"error\":\"tf_busy\"}");
+    return;
+  }
+  if (!tfCard.exists(absPath)) {
+    server.send(404, "application/json", "{\"error\":\"file_not_found\"}");
+    return;
+  }
+  File file = tfCard.open(absPath, FILE_READ);
+  if (!file || file.isDirectory()) {
+    server.send(503, "application/json", "{\"error\":\"tf_read_failed\"}");
+    return;
+  }
+  const uint32_t total = file.size();
+  if (offset > total) {
+    server.send(400, "application/json", "{\"error\":\"invalid_offset\"}");
+    return;
+  }
+  if (offset < total && !file.seek(offset)) {
+    server.send(503, "application/json", "{\"error\":\"tf_read_failed\"}");
+    return;
+  }
+  uint32_t remaining = std::min(total - offset, kHistoryChunkBytes);
+  // 日志仍在追加，必须现读；只读旧文件允许浏览器在切换日期时短暂复用相同分块。
+  server.sendHeader("Cache-Control", rawPath.startsWith("clock_v2/day_") ? "no-store" : "private, max-age=300");
+  server.sendHeader("X-Next-Offset", String(offset + remaining < total ? offset + remaining : 0U));
+  server.setContentLength(remaining);
+  server.send(200, "application/octet-stream", "");
+  // 不在堆上保留整块；已发响应头后遇到短读只能断开，让浏览器按 Content-Length 识别失败。
+  uint8_t buffer[512];
+  auto client = server.client();
+  while (remaining) {
+    const size_t count = std::min<size_t>(remaining, sizeof(buffer));
+    if (file.read(buffer, count) != count || client.write(buffer, count) != count) {
+      client.stop();
+      return;
+    }
+    remaining -= count;
+    yield();
+  }
 }
 
 void HistoryService::sendCsvPreview(WebServer& server,

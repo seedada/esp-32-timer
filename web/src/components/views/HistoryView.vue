@@ -1,662 +1,141 @@
 <script setup lang="ts">
-/**
- * 功能：「历史」页，集 TF 受控写入自检门禁、旧 CSV 只读预览/下载、
- *       轻量原生 SVG 趋势曲线与原始行核对于一体；纯留白分层，无装饰性横线。
- */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue';
 import TrendChart from '../history/TrendChart.vue';
-import {
-  buildHistoryDownloadUrl,
-  loadHistoryFiles,
-  loadHistoryRam,
-  loadHistoryStatus,
-  readHistoryCsv,
-  runHistoryProbe,
-  updateHistoryConfig,
-} from '../../services/historyApi';
-import type {
-  HistoryFileItem,
-  HistorySamplePoint,
-  HistoryStatus,
-  ParsedHistoryCsv,
-} from '../../types/history';
-import { parseHistoryCsv } from '../../utils/csvParser';
+import { historyCache, historyRange, loadHistoryStatus } from '../../services/historyApi';
+import type { HistorySamplePoint, HistoryStatus } from '../../types/history';
+import type { SystemInfo } from '../../types/device';
+import type { WeatherState } from '../../types/network';
+import type { Field } from '../../utils/trend';
 
-const props = defineProps<{
-  isMock: boolean;
-}>();
-
-const emit = defineEmits<{
-  'status-changed': [];
-}>();
-
-const status = ref<HistoryStatus | null>(null);
-const files = ref<HistoryFileItem[]>([]);
-const selectedSource = ref('__ram__');
-const beginDate = ref('');
-const endDate = ref('');
-const ramRows = ref<HistorySamplePoint[]>([]);
-const parsedCsv = ref<ParsedHistoryCsv | null>(null);
-const csvTruncated = ref(false);
-const csvTotalBytes = ref(0);
-const viewMode = ref<'parsed' | 'raw'>('parsed');
-const loading = ref(false);
-const busy = ref(false);
-const notice = ref('');
-const noticeError = ref(false);
-
-const INTERVAL_OPTIONS = [
-  { value: 60, label: '1 分钟' },
-  { value: 300, label: '5 分钟' },
-  { value: 600, label: '10 分钟' },
-  { value: 1800, label: '30 分钟' },
-  { value: 3600, label: '60 分钟' },
-];
-
-function setNotice(text: string, isErr = false) {
-  notice.value = text;
-  noticeError.value = isErr;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function formatDateParam(raw: string): string {
-  return raw.replaceAll('-', '');
-}
-
-const activeRows = computed<HistorySamplePoint[]>(() => {
-  if (selectedSource.value === '__ram__') {
-    const begin = formatDateParam(beginDate.value);
-    const end = formatDateParam(endDate.value);
-    return ramRows.value.filter((r) => {
-      const day = r.time.slice(0, 10).replaceAll('-', '');
-      return (!begin || day >= begin) && (!end || day <= end);
-    });
-  }
-  return parsedCsv.value?.rows ?? [];
+/** sensor 和 weather 复用总览的实时读数，日期筛选只影响历史，不把最后一条记录当作当前值。 */
+const props = defineProps<{ isMock:boolean; sensor:SystemInfo['sensor']; weather?:WeatherState }>();
+const emit = defineEmits<{settings:[]}>();
+const columns: Field[] = ['indoorC','outdoorC','indoorHum','outdoorHum','pressureKpa'];
+const names = ['室内温度','室外温度','室内湿度','室外湿度','大气压'];
+const units = ['°C','°C','%','%','kPa'];
+const charts = [columns.slice(0,2),columns.slice(2,4),columns.slice(4)];
+const live = computed(() => {
+  const s = props.sensor, w = props.weather;
+  const valid = w?.valid && (props.isMock || Date.now()/1000-w.updatedEpoch <= 3600);
+  return [s.temperatureC,valid?w.tempC:null,s.humidityPct,valid && w.hasHumidity?w.humidityPct:null,s.pressureKpa];
 });
-
-const labels = computed(() => activeRows.value.map((r) => r.time));
-const tempSeries = computed(() => [
-  { name: '室内', color: '#ff997e', values: activeRows.value.map((r) => r.indoorC) },
-  { name: '室外', color: '#58afff', values: activeRows.value.map((r) => r.outdoorC) },
-]);
-const humSeries = computed(() => [
-  { name: '室外湿度', color: '#0f9d8a', values: activeRows.value.map((r) => r.outdoorHum) },
-]);
-const presSeries = computed(() => [
-  { name: '气压', color: '#7c5ce0', values: activeRows.value.map((r) => r.pressureKpa) },
-]);
-
-const recentTableRows = computed(() => activeRows.value.slice(-24).reverse());
-
-const formatLabelMap: Record<string, string> = {
-  v2: '新版 clock_v2',
-  legacy_t: '原厂 t.csv',
-  legacy_w: '原厂 w.csv',
-  header_matched: '表头自动识别',
-  heuristic: '智能推测列',
-  unrecognized: '未能识别列',
-};
-
-const gateBadge = computed(() => {
-  if (!status.value || !status.value.tfMounted) return { text: '未插 TF 卡', cls: 'warn' };
-  if (status.value.writeFaulted) return { text: '故障锁定只读', cls: 'warn' };
-  if (status.value.writeEnabled && status.value.probeOk) return { text: '受控写入已开', cls: 'ok' };
-  if (status.value.probeOk) return { text: '已自检 · 只读', cls: 'ok' };
-  return { text: '只读保护中', cls: 'neutral' };
+function value(n:number|null,i:number) { return n == null ? '—' : n.toFixed(i===4?2:i<2?1:0); }
+const status = ref<HistoryStatus>();
+const rows = shallowRef<HistorySamplePoint[]>([]);
+const page = ref(0);
+const size = 20;
+const visible = computed(() => {
+  const end = rows.value.length - page.value*size;
+  return rows.value.slice(Math.max(0,end-size),end).reverse();
 });
-
-const logRatioPct = computed(() => {
-  if (!status.value || status.value.maxFileBytes <= 0) return 0;
-  return Math.min(100, Math.round((status.value.currentLogBytes / status.value.maxFileBytes) * 100));
-});
-
-const selectedFileItem = computed(() => files.value.find((f) => f.path === selectedSource.value) ?? null);
-
-async function refreshMeta() {
-  const [st, fl] = await Promise.all([
-    loadHistoryStatus(props.isMock),
-    loadHistoryFiles(props.isMock),
-  ]);
-  status.value = st;
-  files.value = fl.files;
+const day = 86400000;
+const preset = ref(0);
+const start = ref(''), end = ref('');
+const loading = ref(false), error = ref('');
+const unknown = ref<string[]>([]);
+const cache = historyCache();
+const span = computed(() => (Date.parse(end.value)-Date.parse(start.value))/day+1);
+const step = computed(() => span.value>7 ? 21600000 : span.value>1 ? 3600000 : 0);
+// 设备使用北京时间，国外浏览器也应定位到同一个日志日。例如 choose(1) 只查昨天。
+function choose(i:number) {
+  preset.value = i;
+  if (i===4) return;
+  const date = (ago:number) => new Date(Date.now()+28800000-ago*day).toISOString().slice(0,10);
+  start.value = date([0,1,6,29][i]);
+  end.value = date(i===1?1:0);
 }
-
-async function loadSelectedData() {
-  loading.value = true;
-  setNotice('');
+choose(0);
+let controller:AbortController | undefined;
+let timer:number;
+/** 切换日期时取消尚未读取的分块，慢响应不能替换新范围。定时更新保留当前页。 */
+async function query(refresh=false) {
+  controller?.abort();
+  clearTimeout(timer);
+  const {signal} = controller = new AbortController();
+  if (!refresh) { rows.value = []; page.value = 0; unknown.value = []; error.value = ''; }
+  loading.value = !refresh;
   try {
-    if (selectedSource.value === '__ram__') {
-      ramRows.value = await loadHistoryRam(props.isMock);
-      parsedCsv.value = null;
-      csvTruncated.value = false;
-      csvTotalBytes.value = 0;
-      viewMode.value = 'parsed';
-    } else {
-      const begin = formatDateParam(beginDate.value);
-      const end = formatDateParam(endDate.value);
-      if (begin && end && begin > end) {
-        setNotice('开始日期不能晚于结束日期', true);
-        return;
-      }
-      const res = await readHistoryCsv(selectedSource.value, begin, end, props.isMock);
-      csvTruncated.value = res.truncated;
-      csvTotalBytes.value = res.totalBytes;
-      parsedCsv.value = parseHistoryCsv(res.text, selectedSource.value);
-      if (parsedCsv.value.format === 'unrecognized') {
-        viewMode.value = 'raw';
-      }
+    if (!(span.value>=1 && span.value<=31)) throw Error('请选择起止有序、最多 31 天的日期范围');
+    const info = await loadHistoryStatus(props.isMock);
+    if (signal.aborted) return;
+    status.value = info;
+    const data = await historyRange(start.value,end.value,props.isMock,info.tfMounted,signal,cache);
+    if (signal.aborted) return;
+    rows.value = data.rows;
+    unknown.value = data.unknown;
+    error.value = data.failed.length ? `记录不完整，读取失败：${data.failed.join('、')}` : '';
+    if (page.value*size >= data.rows.length) page.value = 0;
+  } catch (e) {
+    if (!signal.aborted) error.value = (rows.value.length ? '显示上次结果，' : '') + String(e);
+  } finally {
+    // 断网不能中断后续刷新；旧查询被取消时不得重新挂上定时器。
+    if (!signal.aborted) {
+      loading.value = false;
+      const retry = !!error.value && span.value>=1 && span.value<=31;
+      if (retry || (preset.value!==1 && preset.value!==4)) timer = window.setTimeout(() => {
+        const previous = end.value;
+        if (preset.value!==1 && preset.value!==4) choose(preset.value);
+        if (end.value===previous) void query(true);
+      },retry ? 30000 : (status.value?.intervalSec ?? 600)*1000);
     }
-  } catch (err) {
-    setNotice(err instanceof Error ? err.message : '加载历史数据失败', true);
-  } finally {
-    loading.value = false;
   }
 }
-
-async function handleRefreshAll() {
-  loading.value = true;
-  try {
-    await refreshMeta();
-    await loadSelectedData();
-  } catch (err) {
-    setNotice(err instanceof Error ? err.message : '刷新历史状态失败', true);
-  } finally {
-    loading.value = false;
-  }
+watch([start,end,preset],()=>void query(),{immediate:true});
+onUnmounted(()=>{controller?.abort();clearTimeout(timer);});
+/** 导出全部原始采样而不是当前页或分桶均值。仅输出时间和数值，缺测留空。 */
+function download() {
+  const csv = ['时间,'+names.map((n,i)=>n+'('+units[i]+')').join(','), ...rows.value.map(r=>[r.time,...columns.map(k=>r[k])].join(','))];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\uFEFF',csv.join('\r\n')],{type:'text/csv;charset=utf-8'}));
+  a.download = `${start.value}_${end.value}.csv`;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
-
-async function handleRunProbe() {
-  busy.value = true;
-  setNotice('正在执行 /clock_v2/_write_probe.tmp 写读回校验…');
-  try {
-    status.value = await runHistoryProbe(props.isMock);
-    setNotice('写入安全自检通过，现在可按需开启受控写入');
-    emit('status-changed');
-  } catch (err) {
-    setNotice(err instanceof Error ? err.message : '写入自检失败，已保持只读锁定', true);
-    try {
-      await refreshMeta();
-    } catch {
-      // 保留原始失败原因
-    }
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function handleToggleWrite(event: Event) {
-  const checked = (event.target as HTMLInputElement).checked;
-  busy.value = true;
-  setNotice('');
-  try {
-    status.value = await updateHistoryConfig({ writeEnabled: checked }, props.isMock);
-    setNotice(checked ? '已开启 /clock_v2/ 受控追加写入' : '已关闭写入，TF 卡回到只读保护');
-    emit('status-changed');
-  } catch (err) {
-    setNotice(err instanceof Error ? err.message : '切换写入状态失败', true);
-    await refreshMeta().catch(() => undefined);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function handleIntervalChange(event: Event) {
-  const val = Number((event.target as HTMLSelectElement).value);
-  busy.value = true;
-  try {
-    status.value = await updateHistoryConfig({ intervalSec: val }, props.isMock);
-    setNotice(`采样间隔已设为 ${Math.round(val / 60)} 分钟`);
-  } catch (err) {
-    setNotice(err instanceof Error ? err.message : '更新采样间隔失败', true);
-  } finally {
-    busy.value = false;
-  }
-}
-
-onMounted(handleRefreshAll);
 </script>
-
 <template>
-  <section class="history-stack">
-    <div v-if="notice" :class="['notice-pill', { err: noticeError }]">{{ notice }}</div>
-
-    <!-- 卡片 1：TF 受控写入门禁与自检 -->
+  <section class="records">
     <article class="card">
       <div class="card-head">
-        <div>
-          <h2 class="card-title">TF 写入控制与安全自检</h2>
-          <p class="muted">旧文件（含 2025v.csv）保持只读，新日志仅写入 /clock_v2/ 目录</p>
-        </div>
-        <span :class="['badge', gateBadge.cls]">{{ gateBadge.text }}</span>
+        <h2 class="card-title">实时环境</h2>
+        <template v-if="status">
+          <button v-if="status.lastWriteError" class="soft-btn" @click="emit('settings')">写入异常：{{ status.lastWriteError }} · 记录设置 →</button>
+          <span class="badge ok" v-else-if="status.tfMounted && status.writeEnabled && !status.writeFaulted">长期保存 · 每 {{ status.intervalSec/60 }} 分钟</span>
+          <button v-else class="soft-btn" @click="emit('settings')">{{ status.writeFaulted?'写入异常':'仅本次开机' }} · 记录设置 →</button>
+        </template>
       </div>
-
-      <div v-if="status" class="control-grid">
-        <div class="field-box">
-          <span class="field-label">允许写入 TF 卡</span>
-          <label class="switch-row">
-            <input
-              type="checkbox"
-              :checked="status.writeEnabled"
-              :disabled="busy || !status.tfMounted || !status.probeOk || status.writeFaulted"
-              @change="handleToggleWrite"
-            />
-            <span>{{ status.writeEnabled ? '写入已开启' : '只读锁定' }}</span>
-          </label>
-          <span class="muted">
-            {{ status.probeOk ? (status.probeMsg || '自检已通过') : '须先通过安全自检才允许开启' }}
-          </span>
-        </div>
-
-        <div class="field-box">
-          <span class="field-label">采样间隔</span>
-          <select
-            class="field-select"
-            :value="status.intervalSec"
-            :disabled="busy"
-            @change="handleIntervalChange"
-          >
-            <option v-for="opt in INTERVAL_OPTIONS" :key="opt.value" :value="opt.value">
-              {{ opt.label }}
-            </option>
-          </select>
-          <span class="muted">本次开机内存已记录 {{ status.ramCount }} / 144 条</span>
-        </div>
-      </div>
-
-      <div v-if="status" class="bar-wrap">
-        <div class="bar-meta">
-          <span>当月日志：{{ status.currentLogPath }}</span>
-          <span>{{ formatBytes(status.currentLogBytes) }} / 1 MB</span>
-        </div>
-        <div class="bar-track">
-          <div class="bar-fill" :style="{ width: `${logRatioPct}%` }" />
-        </div>
-        <p v-if="status.lastWriteError" class="err-text">最近提示：{{ status.lastWriteError }}</p>
-      </div>
-
-      <div class="btn-row">
-        <button
-          type="button"
-          class="primary-btn"
-          :disabled="busy || !status?.tfMounted"
-          @click="handleRunProbe"
-        >
-          {{ busy ? '执行中…' : '运行写入安全自检' }}
-        </button>
-        <button type="button" class="soft-btn" :disabled="loading" @click="handleRefreshAll">
-          刷新状态与文件
-        </button>
-      </div>
+      <div class="readings"><div v-for="(name,i) in names" :key="name"><small>{{ name }}</small><strong>{{ value(live[i],i) }} <small>{{ units[i] }}</small></strong></div></div>
     </article>
-
-    <!-- 卡片 2：数据源与日期筛选 -->
-    <article class="card">
-      <div class="card-head">
-        <div>
-          <h2 class="card-title">历史数据源</h2>
-          <p class="muted">大文件预览自动读取首行表头与末尾 64 KB（最多 200 条）</p>
+    <div class="card-head">
+      <div class="ranges"><button v-for="(text,i) in ['今天','昨天','近 7 天','近 30 天','自定义']" :key="i" :class="preset===i?'primary-btn':'soft-btn'" @click="choose(i)">{{ text }}</button></div>
+      <button class="soft-btn" :disabled="!rows.length" @click="download">导出 CSV</button>
+    </div>
+    <div v-if="preset===4" class="ranges"><input class="soft-btn" type="date" aria-label="开始日期" v-model="start"> 至 <input class="soft-btn" type="date" aria-label="结束日期" v-model="end"></div>
+    <div v-if="error" class="error-box">{{ error }} <button class="soft-btn" @click="query(true)">重试</button></div>
+    <div v-for="path in unknown" :key="path" class="error-box">格式未识别，未计入统计：<a class="soft-btn" :href="`/api/history/download?path=${encodeURIComponent(path)}`" download>下载原文件 {{ path }}</a></div>
+    <article v-if="!rows.length && !error && !unknown.length" class="card">{{ loading?'正在读取记录…':'所选日期暂无记录' }}</article>
+    <template v-if="rows.length">
+      <TrendChart v-for="(keys,i) in charts" :key="i" :rows="rows" :keys="keys" :title="['温度趋势','湿度趋势','气压趋势'][i]" :unit="units[i*2]" :step="step" :interval="(status?.intervalSec || 600)*1000" />
+      <article class="card">
+        <div class="card-head"><h2 class="card-title">历史明细 <small>{{ rows.length }} 条</small></h2>
+          <div class="ranges"><button class="soft-btn" :disabled="!page" @click="page--">上一页</button>{{ page+1 }} / {{ Math.ceil(rows.length/size) }}<button class="soft-btn" :disabled="(page+1)*size>=rows.length" @click="page++">下一页</button></div>
         </div>
-        <span v-if="parsedCsv" class="badge neutral">
-          {{ formatLabelMap[parsedCsv.format] || parsedCsv.format }}
-        </span>
-      </div>
-
-      <div class="filter-grid">
-        <label class="field-box">
-          <span class="field-label">数据来源</span>
-          <select v-model="selectedSource" class="field-select" @change="loadSelectedData">
-            <option value="__ram__">本次开机内存记录（{{ ramRows.length }} 条）</option>
-            <option v-for="f in files" :key="f.path" :value="f.path">
-              {{ f.source === 'v2' ? '[新日志]' : '[只读旧文件]' }} {{ f.name }}（{{ formatBytes(f.sizeBytes) }}）
-            </option>
-          </select>
-        </label>
-
-        <label class="field-box">
-          <span class="field-label">开始日期</span>
-          <input v-model="beginDate" type="date" class="field-select" @change="loadSelectedData" />
-        </label>
-
-        <label class="field-box">
-          <span class="field-label">结束日期</span>
-          <input v-model="endDate" type="date" class="field-select" @change="loadSelectedData" />
-        </label>
-      </div>
-
-      <div class="btn-row">
-        <button type="button" class="soft-btn" :disabled="loading" @click="loadSelectedData">
-          {{ loading ? '读取中…' : '查询曲线' }}
-        </button>
-        <a
-          v-if="selectedFileItem && !isMock"
-          class="soft-btn link-btn"
-          :href="buildHistoryDownloadUrl(selectedFileItem.path)"
-          download
-        >
-          下载原 CSV
-        </a>
-        <span v-else-if="selectedFileItem && isMock" class="muted">模拟模式暂不下载真实文件</span>
-      </div>
-
-      <div v-if="csvTruncated" class="hint-pill">
-        原文件共 {{ formatBytes(csvTotalBytes) }}，当前仅展示末尾窗口最近 {{ activeRows.length }} 条，完整数据请点「下载原 CSV」。
-      </div>
-      <div v-if="parsedCsv?.warnings.length" class="hint-pill">
-        <div v-for="w in parsedCsv.warnings" :key="w">{{ w }}</div>
-        <button v-if="parsedCsv.guessed" type="button" class="inline-link" @click="viewMode = 'raw'">
-          核对原始前 10 行
-        </button>
-      </div>
-    </article>
-
-    <!-- 卡片 3：趋势曲线 -->
-    <article class="card">
-      <div class="card-head">
-        <h2 class="card-title">环境趋势曲线</h2>
-        <span class="badge neutral">{{ activeRows.length }} 点</span>
-      </div>
-      <div class="charts-stack">
-        <TrendChart
-          title="室内 / 室外温度"
-          unit="°C"
-          :labels="labels"
-          :series="tempSeries"
-          empty-text="暂无温度采样点"
-        />
-        <TrendChart
-          title="室外湿度（天气源）"
-          unit="%"
-          :labels="labels"
-          :series="humSeries"
-          empty-text="当前无室外湿度数据"
-        />
-        <TrendChart
-          title="室内气压"
-          unit="kPa"
-          :labels="labels"
-          :series="presSeries"
-          empty-text="暂无气压采样点"
-        />
-      </div>
-    </article>
-
-    <!-- 卡片 4：明细表 / 原始前 10 行 -->
-    <article class="card">
-      <div class="card-head">
-        <h2 class="card-title">数据明细</h2>
-        <div v-if="parsedCsv" class="seg">
-          <button
-            type="button"
-            :class="['seg-btn', { active: viewMode === 'parsed' }]"
-            @click="viewMode = 'parsed'"
-          >
-            解析明细
-          </button>
-          <button
-            type="button"
-            :class="['seg-btn', { active: viewMode === 'raw' }]"
-            @click="viewMode = 'raw'"
-          >
-            原始前 10 行
-          </button>
-        </div>
-      </div>
-
-      <div v-if="viewMode === 'raw' && parsedCsv" class="raw-box">
-        <pre v-if="parsedCsv.rawPreviewLines.length">{{ parsedCsv.rawPreviewLines.join('\n') }}</pre>
-        <p v-else class="muted">没有可显示的原始文本。</p>
-      </div>
-      <div v-else class="table-wrap">
-        <div v-if="recentTableRows.length === 0" class="muted">当前条件下暂无采样记录。</div>
-        <table v-else class="hist-table">
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>室内 °C</th>
-              <th>室外 °C</th>
-              <th>湿度 %</th>
-              <th>气压 kPa</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in recentTableRows" :key="r.time">
-              <td class="mono">{{ r.time.slice(5, 16) }}</td>
-              <td>{{ r.indoorC !== null ? r.indoorC.toFixed(1) : '--' }}</td>
-              <td>{{ r.outdoorC !== null ? r.outdoorC.toFixed(1) : '--' }}</td>
-              <td>{{ r.outdoorHum !== null ? Math.round(r.outdoorHum) : '--' }}</td>
-              <td>{{ r.pressureKpa !== null ? r.pressureKpa.toFixed(2) : '--' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </article>
+        <div style="overflow:auto"><table><thead><tr><th>采集时间</th><th v-for="(n,i) in names" :key="n">{{ n }} {{ units[i] }}</th></tr></thead>
+          <tbody><tr v-for="row in visible" :key="row.time"><td>{{ row.time.slice(5,16) }}</td><td v-for="(k,i) in columns" :key="k">{{ value(row[k],i) }}</td></tr></tbody>
+        </table></div>
+      </article>
+    </template>
   </section>
 </template>
-
-<style scoped>
-.history-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.notice-pill {
-  padding: 11px 14px;
-  border-radius: var(--radius-md);
-  background: var(--ok-bg);
-  color: var(--ok-text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.notice-pill.err {
-  background: var(--warn-bg);
-  color: var(--warn-text);
-}
-
-.control-grid,
-.filter-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 12px;
-}
-
-.field-box {
-  background: var(--bg-canvas);
-  border-radius: var(--radius-md);
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.field-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.field-select {
-  border: none;
-  border-radius: 10px;
-  padding: 8px 10px;
-  background: var(--bg-card);
-  color: var(--text-primary);
-  font-size: 13px;
-}
-
-.switch-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.bar-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.bar-meta {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.bar-track {
-  height: 8px;
-  border-radius: 999px;
-  background: var(--bg-canvas);
-  overflow: hidden;
-}
-
-.bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 0.25s ease;
-}
-
-.err-text {
-  margin: 0;
-  font-size: 12px;
-  color: var(--warn-text);
-}
-
-.btn-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
-.link-btn {
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-}
-
-.hint-pill {
-  background: var(--accent-soft);
-  color: var(--text-primary);
-  border-radius: 12px;
-  padding: 10px 12px;
-  font-size: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.inline-link {
-  align-self: flex-start;
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 700;
-  padding: 0;
-  cursor: pointer;
-}
-
-.charts-stack {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
-  gap: 16px;
-}
-.charts-stack > :first-child {grid-column:1/-1}
-@media (min-width: 960px) {
-  .history-stack {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-  .notice-pill,.history-stack article:nth-of-type(n+3) {grid-column:1/-1}
-}
-
-.seg {
-  display: inline-flex;
-  background: var(--bg-canvas);
-  border-radius: 999px;
-  padding: 3px;
-  gap: 2px;
-}
-
-.seg-btn {
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 10px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.seg-btn.active {
-  background: var(--bg-card);
-  color: var(--accent);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
-}
-
-.raw-box {
-  background: var(--bg-canvas);
-  border-radius: var(--radius-md);
-  padding: 12px;
-  overflow-x: auto;
-}
-
-.raw-box pre {
-  margin: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.table-wrap {
-  overflow-x: auto;
-}
-
-.hist-table {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0 6px;
-  font-size: 12px;
-}
-
-.hist-table th {
-  text-align: left;
-  font-weight: 600;
-  color: var(--text-secondary);
-  padding: 4px 8px;
-  white-space: nowrap;
-}
-
-.hist-table tbody tr {
-  background: var(--bg-canvas);
-}
-
-.hist-table td {
-  padding: 8px;
-  white-space: nowrap;
-}
-
-.hist-table td:first-child {
-  border-radius: 10px 0 0 10px;
-}
-
-.hist-table td:last-child {
-  border-radius: 0 10px 10px 0;
-}
-
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
+<style>
+.records{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;font-variant-numeric:tabular-nums}
+.records small,.records th{font-size:13px;font-weight:400;color:var(--text-secondary)}
+.readings{display:grid;grid-template-columns:repeat(5,1fr);gap:16px}
+.readings strong{display:block;font-size:clamp(20px,2vw,28px);margin-top:4px}
+.ranges{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.records table{width:100%;border-spacing:0;font-size:14px;white-space:nowrap}
+.records :is(td,th){text-align:right;padding:12px}
+.records :is(td,th):first-child{text-align:left}
+.records tbody tr:nth-child(odd){background:#06193666}
+.records tbody tr:hover{background:#22539588}
+@media(max-width:760px){.readings{grid-template-columns:repeat(2,1fr)}.records button{padding:9px}.ranges{gap:5px}}
 </style>

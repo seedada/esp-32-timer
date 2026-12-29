@@ -1,6 +1,6 @@
 # 第三方版权与许可声明
 
-**本固件使用 Arduino-ESP32。该库及本项目对它的使用受 GNU LGPL 2.1 或后续版本约束。** 参见 [LGPL 2.1 全文](licenses/Arduino-ESP32.txt)、[相关文件版权声明](licenses/Arduino-headers.txt)及[分发与重新链接说明](ARDUINO_LGPL.md)。本文不能代替源码或重新链接材料。
+**本固件使用 Arduino-ESP32。该库及本项目对它的使用受 GNU LGPL 2.1 或后续版本约束。** 参见 [LGPL 2.1 全文](licenses/Arduino-ESP32.txt)、[相关文件版权声明](licenses/Arduino-headers.txt)及[分发与重新链接说明](ARDUINO_LGPL.md)。本文不能代替源码或重新链接材料。2026-12-29 在构建副本中修改了 WebServer `Parsing.cpp` 的 HTTP 与分片接收时限及中止处理，修改版继续使用 LGPL-2.1-or-later，详见上述分发说明。
 
 本次核对对象：ESP32 天气时钟 V2 2.0.0-rc.1 本地构建，`firmware.bin` SHA-256 `bf61303b35f47a173633b5cf16d1fa0dc57e4682b8057ff06f50bdf0bb57bfa6`。已与构建报告及链接映射核对；该摘要仅标识本次镜像，不代表二进制分发许可已全部核清。
 

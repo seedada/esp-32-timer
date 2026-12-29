@@ -211,7 +211,7 @@ const previewData = computed<ClockPreviewData>(() => {
   const providerNames: Record<WeatherProvider, string> = {
     openmeteo: 'Open-Meteo',
     amap: '高德天气',
-    moji: '墨迹天气',
+    tencent: '腾讯天气',
   };
   const weatherProviderLabel = !useSimWeather && liveWs
     ? providerNames[liveWs.provider]
@@ -372,6 +372,11 @@ function startWeatherPoll(prevEpoch: number, prevError: string) {
   weatherPollLeft = 15;
   let seenLoading = false;
   const runStep = async () => {
+    // 固件逐片确认期间不排队请求天气，结束后继续原轮询次数。
+    if (otaUploading || offline.value || document.hidden) {
+      weatherPollTimer = window.setTimeout(runStep, 1200);
+      return;
+    }
     weatherPollLeft -= 1;
     try {
       const latest = await loadWeatherConfig();
@@ -404,13 +409,14 @@ function startWeatherPoll(prevEpoch: number, prevError: string) {
   weatherPollTimer = window.setTimeout(runStep, 900);
 }
 
-async function handleSaveWeather(payload: WeatherUpdate) {
+async function handleSaveWeather(payload: WeatherUpdate, saved: () => void) {
   busy.value = true;
   setFeedback('');
   const prevEpoch = weatherData.value?.state.updatedEpoch ?? 0;
   const prevError = weatherData.value?.state.lastError ?? '';
   try {
     weatherData.value = await saveWeatherConfig(payload, isMock.value);
+    saved();
     setFeedback(isMock.value ? '已更新模拟天气设置' : '天气设置已保存，正在同步最新数据…');
     startWeatherPoll(prevEpoch, prevError);
   } catch (err) {
@@ -490,6 +496,10 @@ function stopBuzzerPoll() {
 function startBuzzerPoll() {
   stopBuzzerPoll();
   const step = async () => {
+    if (otaUploading) {
+      buzzerPollTimer = window.setTimeout(step, 1000);
+      return;
+    }
     try {
       const bs = await loadBuzzerStatus(isMock.value);
       if (alarmRuntime.value) {
@@ -623,10 +633,23 @@ async function refreshSystemInfoOnly() {
     } else {
       systemInfo.value = (await loadSystemInfo()).data;
     }
+    const recovered = offline.value;
     missedPolls.value = 0;
     liveUptimeOffset.value = 0;
     lastContact.value = new Date().toLocaleString();
     errorMessage.value = '';
+    // 重连后只更新设备快照，不再执行初始化填表。保存或天气轮询已更新的数据优先。
+    if (recovered && !otaUploading) {
+      const net = networkStatus.value, weather = weatherData.value;
+      void loadNetworkStatus().then(data => {
+        if (!busy.value && net === networkStatus.value) networkStatus.value = data;
+      }).catch(() => {});
+      if (!weatherPollLeft) void loadWeatherConfig().then(data => {
+        if (!busy.value && weather === weatherData.value) weatherData.value = data;
+      }).catch(() => {});
+      void refreshAlarm();
+      void refreshOtaOnly();
+    }
   } catch (err) {
     if (!systemInfo.value) {
       errorMessage.value = err instanceof Error ? err.message : '无法加载设备状态';
@@ -640,12 +663,11 @@ async function refreshSystemInfoOnly() {
 
 // 无参数。仅在首次加载或初始化失败后调用，例如 await loadDashboard()。
 async function loadDashboard() {
-  const [infoRes, uiRes, netRes, wxRes] = await Promise.all([
-    loadSystemInfo(),
-    loadUiConfig(),
-    loadNetworkStatus(),
-    loadWeatherConfig(),
-  ]);
+  // 先确认设备可达，避免一次断线留下三项无效的排队请求。
+  const infoRes = await loadSystemInfo();
+  const uiRes = await loadUiConfig();
+  const netRes = await loadNetworkStatus();
+  const wxRes = await loadWeatherConfig();
   savedConfig.value = { ...uiRes.data.config };
   draftConfig.value = { ...uiRes.data.config };
   runtime.value = uiRes.data.runtime;
@@ -667,9 +689,16 @@ onMounted(async () => {
   let seconds = 0;
   tickTimer = window.setInterval(() => {
     if (systemInfo.value && !offline.value) liveUptimeOffset.value += 1;
+    if (otaUploading) return;
     if (++seconds % 3 === 0 && !document.hidden && !busy.value && !scanning.value) {
+      const waiting = readingSystem || !systemInfo.value || missedPolls.value > 0;
       if (!isMock.value) void refreshSystemInfoOnly();
-      if (activeTab.value === 'alarm' || alarmConfig.value?.alarms.some(a => a.enabled && !a.daysMask)) {
+      // 历史页常驻时只读设备天气缓存，不触发上游刷新，也不与保存后的轮询竞争。
+      if (!waiting && activeTab.value === 'history' && !isMock.value && seconds % 60 === 0 && !weatherPollLeft) {
+        void loadWeatherConfig().then(data => { if (activeTab.value === 'history') weatherData.value = data; })
+          .catch(() => { /* 短暂掉线保留上次读数，历史页按天气时间戳判断过期。 */ });
+      }
+      if (!waiting && (activeTab.value === 'alarm' || alarmConfig.value?.alarms.some(a => a.enabled && !a.daysMask))) {
         void refreshAlarm();
       }
     }
@@ -712,8 +741,11 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <NavBar v-model="activeTab" />
+    <!-- 上传中切页会卸载进度卡片，并启动历史页的轮询。 -->
+    <NavBar :model-value="activeTab" @update:model-value="tab => { if (!otaUploading) activeTab = tab }" />
 
+    <!-- 右栏独立排列，避免导航高度把第一条提示撑成整屏。 -->
+    <div class="workspace">
     <div v-if="alarmRuntime?.ringing" class="ota-banner">
       <span>{{ ringBannerText }}</span>
       <div class="ota-banner-actions">
@@ -729,7 +761,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="offline" role="status" class="error-box">读数已过期，最后更新：{{ lastContact }}。正在重连…</div>
+    <div v-if="offline" role="status" class="error-box">设备暂未响应，正在重连… 上次更新：{{ lastContact }}</div>
     <div v-if="!systemInfo" role="status" class="error-box">
       {{ errorMessage ? `${errorMessage}，正在重试…` : '正在读取设备配置…' }}
     </div>
@@ -770,7 +802,7 @@ onUnmounted(() => {
       :weather-tab="activeTab === 'weather'"
       :network="networkStatus"
       :weather="weatherData"
-      :busy="busy"
+      :busy="busy || offline"
       :scan-results="scanResults"
       :scanning="scanning"
       :feedback-text="feedbackText"
@@ -786,7 +818,9 @@ onUnmounted(() => {
     <HistoryView
       v-else-if="activeTab === 'history'"
       :is-mock="isMock"
-      @status-changed="refreshSystemInfoOnly"
+      :sensor="systemInfo.sensor"
+      :weather="weatherData?.state"
+      @settings="activeTab = 'device'"
     />
 
     <AlarmBuzzerCard
@@ -803,6 +837,7 @@ onUnmounted(() => {
     <DeviceView
       v-else
       :info="systemInfo"
+      :offline="offline"
       :ota-status="otaStatus"
       :is-mock="isMock"
       @refresh-ota="refreshOtaOnly"
@@ -811,10 +846,17 @@ onUnmounted(() => {
     />
 
     <PreviewToolbar v-if="showToolbar && (activeTab === 'overview' || activeTab === 'appearance')" v-model="scenario" />
+    </div>
   </main>
 </template>
 
 <style scoped>
+.workspace {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+}
+
 .header-right {
   display: flex;
   align-items: center;

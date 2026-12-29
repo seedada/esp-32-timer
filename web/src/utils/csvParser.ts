@@ -1,15 +1,11 @@
-/**
- * 功能：在浏览器端智能识别新版 log_YYYYMM.csv、原厂 t.csv / w.csv 与未知旧 CSV（如 2025v.csv）。
- * 原因：避免在无 PSRAM 的 ESP32 上解析未知格式大文本导致堆内存抖动或卡死时钟显示。
- */
-import type { HistorySamplePoint, ParsedHistoryCsv } from '../types/history';
+/** 浏览器逐行识别历史列，避免让无 PSRAM 的设备解析整份 CSV。 */
+import type { CsvFormatKind, HistorySamplePoint, ParsedHistoryCsv } from '../types/history';
 
 function splitCsvLine(line: string): string[] {
   const result: string[] = [];
   let cur = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+  for (const ch of line) {
     if (ch === '"') {
       inQuotes = !inQuotes;
     } else if (ch === ',' && !inQuotes) {
@@ -25,187 +21,93 @@ function splitCsvLine(line: string): string[] {
 
 function toNum(raw: string | undefined): number | null {
   if (!raw) return null;
-  const cleaned = raw.trim();
-  if (cleaned === '') return null;
-  const n = Number(cleaned);
+  const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
 
-function looksLikeTime(raw: string | undefined): boolean {
-  if (!raw) return false;
-  const s = raw.replace(/^\uFEFF/, '').trim();
-  return /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(s) || /^\d{8}\b/.test(s);
-}
+const datePrefix = /^\d{4}[-/]?\d{1,2}[-/]?\d{1,2}/;
 
-function hasHeaderKeywords(cells: string[]): boolean {
-  return cells.some((c) => /[a-zA-Z\u4e00-\u9fa5]/.test(c));
-}
-
-function normalizePressure(values: Array<number | null>): {
-  values: Array<number | null>;
-  converted: boolean;
-} {
-  const valid = values.filter((v): v is number => v !== null);
-  if (valid.length === 0) return { values, converted: false };
-  const hpaCount = valid.filter((v) => v >= 800 && v <= 1200).length;
-  if (hpaCount >= Math.ceil(valid.length * 0.6)) {
-    return {
-      values: values.map((v) => (v === null ? null : Math.round(v * 10) / 100)),
-      converted: true,
-    };
+/**
+ * 每份文件只确定一次列序，分段后仍沿用首行表头。source 是卡内路径，first 是首个非空行。
+ * 例如 historyColumns('t.csv', first).parse(line)；不明列序不参与自动查询。
+ */
+export function historyColumns(source: string, first: string) {
+  const cells = splitCsvLine(first);
+  const headers = datePrefix.test(cells[0]) ? [] : cells;
+  const lower = headers.map(h => h.toLowerCase());
+  const index = (pattern: RegExp) => lower.findIndex(h => pattern.test(h));
+  let time = index(/time|date|时间|日期/);
+  let indoorC = index(/(indoor|室内).*(temp|_c|温度)/);
+  let indoorHum = index(/(indoor|室内).*(hum|湿度)/);
+  let outdoorC = index(/(outdoor|室外).*(temp|_c|温度)/);
+  let outdoorHum = index(/(outdoor|室外).*(hum|湿度)/);
+  let pressure = index(/press|kpa|hpa|气压/);
+  let format: CsvFormatKind = 'unrecognized';
+  const name = source.toLowerCase().split('/').pop();
+  if (name !== '2025v.csv') {
+    if (indoorC < 0) indoorC = index(/^(temp|温度)/);
+    if (outdoorHum < 0) outdoorHum = index(/^(hum|湿度)/);
   }
-  return { values, converted: false };
-}
-
-function applyPressureNorm(rows: HistorySamplePoint[], warnings: string[]): void {
-  const { values, converted } = normalizePressure(rows.map((r) => r.pressureKpa));
-  if (converted) {
-    for (let i = 0; i < rows.length; i++) {
-      rows[i].pressureKpa = values[i];
-    }
-    warnings.push('检测到气压数值在 hPa 区间，已自动除以 10 换算为 kPa');
+  if (time >= 0 && Math.max(indoorC, indoorHum, outdoorC, outdoorHum, pressure) >= 0) {
+    format = lower.includes('indoor_c') && lower.includes('pressure_kpa') ? 'v2' : 'header_matched';
+  } else if (name === 'w.csv' || (!name && cells.length === 7)) {
+    [time, outdoorC, outdoorHum, indoorC, indoorHum, pressure] = [0, 2, 3, 4, 5, 6];
+    format = 'legacy_w';
+  } else if (name === 't.csv' || (!name && cells.length === 6 && !cells[2])) {
+    [time, outdoorC, outdoorHum, indoorC, indoorHum, pressure] = [0, -1, -1, 3, 4, 5];
+    format = 'legacy_t';
   }
-}
 
-export function parseHistoryCsv(text: string, sourceHint = ''): ParsedHistoryCsv {
-  const cleanText = text.replace(/^\uFEFF/, '');
-  const lines = cleanText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-  const rawPreviewLines = lines.slice(0, 10);
   const warnings: string[] = [];
-
-  if (lines.length === 0) {
-    return { format: 'unrecognized', guessed: false, headers: [], rows: [], rawPreviewLines, warnings: ['文件内容为空'] };
-  }
-
-  const firstCells = splitCsvLine(lines[0]);
-  const firstIsHeader = !looksLikeTime(firstCells[0]) && hasHeaderKeywords(firstCells);
-
-  // 1. 新版 clock_v2 标准表头
-  if (firstIsHeader) {
-    const lower = firstCells.map((h) => h.toLowerCase());
-    const idxTime = lower.findIndex((h) => h.includes('time') || h.includes('date') || h.includes('时间') || h.includes('日期'));
-    const idxInT = lower.findIndex((h) => (h.includes('indoor') || h.includes('室内')) && (h.includes('temp') || h.includes('_c') || h.includes('温度') || h === 'indoor_c'));
-    const idxOutT = lower.findIndex((h) => (h.includes('outdoor') || h.includes('室外')) && (h.includes('temp') || h.includes('_c') || h.includes('温度') || h === 'outdoor_c'));
-    const idxOutH = lower.findIndex((h) => (h.includes('outdoor') || h.includes('out') || h.includes('室外') || h.includes('hum') || h.includes('湿度')) && (h.includes('hum') || h.includes('湿度')) && !h.includes('indoor') && !h.includes('室内'));
-    const idxPres = lower.findIndex((h) => h.includes('press') || h.includes('kpa') || h.includes('hpa') || h.includes('气压'));
-    const isExactV2 = lower.includes('indoor_c') && lower.includes('pressure_kpa');
-
-    const rows: HistorySamplePoint[] = [];
-    let resolvedInT = idxInT;
-    if (resolvedInT < 0) {
-      // 通用表头里只有一列“温度/temp”时默认视为室内温度并提示
-      resolvedInT = lower.findIndex((h) => (h.includes('temp') || h.includes('温度')) && !h.includes('out') && !h.includes('室外'));
+  function parse(line: string): HistorySamplePoint | null {
+    if (format === 'unrecognized') return null;
+    const c = splitCsvLine(line);
+    if (!datePrefix.test(c[time])) return null;
+    let pressureKpa = toNum(c[pressure]);
+    if (pressureKpa !== null && (lower[pressure]?.includes('hpa') || (pressureKpa >= 800 && pressureKpa <= 1200))) {
+      pressureKpa = Math.round(pressureKpa * 10) / 100;
+      if (!warnings.length) warnings.push('气压已从 hPa 换算为 kPa');
     }
-
-    if (idxTime >= 0 && (resolvedInT >= 0 || idxOutT >= 0 || idxOutH >= 0 || idxPres >= 0)) {
-      for (let i = 1; i < lines.length; i++) {
-        const c = splitCsvLine(lines[i]);
-        if (!c[idxTime]) continue;
-        rows.push({
-          time: c[idxTime],
-          indoorC: resolvedInT >= 0 ? toNum(c[resolvedInT]) : null,
-          outdoorC: idxOutT >= 0 ? toNum(c[idxOutT]) : null,
-          outdoorHum: idxOutH >= 0 ? toNum(c[idxOutH]) : null,
-          pressureKpa: idxPres >= 0 ? toNum(c[idxPres]) : null,
-        });
-      }
-      applyPressureNorm(rows, warnings);
-      return {
-        format: isExactV2 ? 'v2' : 'header_matched',
-        guessed: !isExactV2,
-        headers: firstCells,
-        rows,
-        rawPreviewLines,
-        warnings,
-      };
-    }
-  }
-
-  // 2. 无表头原厂 w.csv（7 列：time,loc,outT,outH,inT,inH,inP）或 t.csv（6 列：time,loc,,inT,inH,inP）
-  const dataLines = firstIsHeader ? lines.slice(1) : lines;
-  const timeRows = dataLines.map(splitCsvLine).filter((c) => looksLikeTime(c[0]));
-  if (timeRows.length === 0) {
     return {
-      format: 'unrecognized',
-      guessed: false,
-      headers: firstIsHeader ? firstCells : [],
-      rows: [],
-      rawPreviewLines,
-      warnings: ['未识别到标准时间列，请切换到「原始前 10 行」或下载文件查看'],
+      time: c[time], indoorC: toNum(c[indoorC]), indoorHum: toNum(c[indoorHum]),
+      outdoorC: toNum(c[outdoorC]), outdoorHum: toNum(c[outdoorHum]), pressureKpa,
     };
   }
+  return { format, headers, parse, warnings };
+}
 
-  const hintLower = sourceHint.toLowerCase();
-  const maxCols = Math.max(...timeRows.map((c) => c.length));
-  const looksLegacyW =
-    hintLower.endsWith('w.csv') || (maxCols >= 7 && timeRows.some((c) => toNum(c[2]) !== null || toNum(c[3]) !== null));
-  const looksLegacyT =
-    !looksLegacyW &&
-    (hintLower.endsWith('t.csv') || (maxCols === 6 && timeRows.every((c) => (c[2] ?? '') === '')));
-
-  if (looksLegacyW) {
-    const rows: HistorySamplePoint[] = timeRows.map((c) => ({
-      time: c[0],
-      outdoorC: toNum(c[2]),
-      outdoorHum: toNum(c[3]),
-      indoorC: toNum(c[4]),
-      pressureKpa: toNum(c[6]),
-    }));
-    applyPressureNorm(rows, warnings);
-    return { format: 'legacy_w', guessed: false, headers: [], rows, rawPreviewLines, warnings };
-  }
-
-  if (looksLegacyT) {
-    const rows: HistorySamplePoint[] = timeRows.map((c) => ({
-      time: c[0],
-      indoorC: toNum(c[3]),
-      outdoorC: null,
-      outdoorHum: null,
-      pressureKpa: toNum(c[5]),
-    }));
-    applyPressureNorm(rows, warnings);
-    return { format: 'legacy_t', guessed: false, headers: [], rows, rawPreviewLines, warnings };
-  }
-
-  // 3. 未知无表头 CSV（如 2025v.csv）：根据数值范围启发式推测列含义
-  let tempIdx = -1;
-  let presIdx = -1;
-  let humIdx = -1;
-  for (let col = 1; col < maxCols; col++) {
-    const nums = timeRows.map((c) => toNum(c[col])).filter((v): v is number => v !== null);
-    if (nums.length === 0) continue;
-    const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
-    if (presIdx < 0 && ((avg >= 80 && avg <= 115) || (avg >= 800 && avg <= 1150))) {
-      presIdx = col;
-    } else if (tempIdx < 0 && avg >= -40 && avg <= 60) {
-      tempIdx = col;
-    } else if (humIdx < 0 && avg >= 0 && avg <= 100) {
-      humIdx = col;
+/**
+ * 仅供单独解析旧文本时查看推测结果，不把猜测列带入区间统计。
+ * text 为完整 CSV，sourceHint 为可选文件名，例如 parseHistoryCsv(text, '2025v.csv')。
+ */
+export function parseHistoryCsv(text: string, sourceHint = ''): ParsedHistoryCsv {
+  const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+  const rawPreviewLines = lines.slice(0, 10);
+  let columns = historyColumns(sourceHint, lines[0] ?? '');
+  let format: CsvFormatKind = columns.format;
+  const { headers } = columns;
+  const rows: HistorySamplePoint[] = [];
+  if (format === 'unrecognized' && !headers.length && lines.length) {
+    const samples = lines.map(splitCsvLine).filter(c => datePrefix.test(c[0]));
+    let temp = -1, pressure = -1, humidity = -1;
+    for (let col = 1; col < samples[0]?.length; col++) {
+      const values = samples.map(c => toNum(c[col])).filter((n): n is number => n !== null);
+      if (!values.length) continue;
+      const avg = values.reduce((a, b) => a + b) / values.length;
+      if (pressure < 0 && ((avg >= 80 && avg <= 115) || (avg >= 800 && avg <= 1150))) pressure = col;
+      else if (temp < 0 && avg >= -40 && avg <= 60) temp = col;
+      else if (humidity < 0 && avg >= 0 && avg <= 100) humidity = col;
+    }
+    if (Math.max(temp, pressure, humidity) >= 0) {
+      format = 'heuristic';
+      const guessedColumns = samples[0].map((_, i) => i === 0 ? 'time' : i === temp ? 'indoor_c' :
+        i === pressure ? 'pressure_kpa' : i === humidity ? 'outdoor_hum' : '');
+      columns = historyColumns('', guessedColumns.join(','));
     }
   }
-
-  if (tempIdx < 0 && presIdx < 0 && humIdx < 0) {
-    return {
-      format: 'unrecognized',
-      guessed: false,
-      headers: firstIsHeader ? firstCells : [],
-      rows: [],
-      rawPreviewLines,
-      warnings: ['未识别到可用温压数值列，请下载原文件核对'],
-    };
+  for (const line of lines) {
+    const row = columns.parse(line);
+    if (row) rows.push(row);
   }
-
-  const rows: HistorySamplePoint[] = timeRows.map((c) => ({
-    time: c[0],
-    indoorC: tempIdx >= 0 ? toNum(c[tempIdx]) : null,
-    outdoorC: null,
-    outdoorHum: humIdx >= 0 ? toNum(c[humIdx]) : null,
-    pressureKpa: presIdx >= 0 ? toNum(c[presIdx]) : null,
-  }));
-  applyPressureNorm(rows, warnings);
-  warnings.push('已按数值范围智能推测列含义，建议切换到「原始前 10 行」核对');
-  return { format: 'heuristic', guessed: true, headers: firstIsHeader ? firstCells : [], rows, rawPreviewLines, warnings };
+  return { format, guessed: format === 'header_matched' || format === 'heuristic', headers, rows, rawPreviewLines, warnings: columns.warnings };
 }

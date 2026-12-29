@@ -8,7 +8,7 @@ namespace net {
 ui::WeatherIconId mapWmoToIcon(int code, bool isNight);
 const char* mapWmoToText(int code);
 
-/** 功能：将高德/墨迹中文天气描述映射为统一图标枚举。 */
+/** 功能：将高德/腾讯中文天气描述映射为统一图标枚举。 */
 ui::WeatherIconId mapChineseWeatherToIcon(const char* desc, bool isNight);
 
 /** 功能：把风速（km/h）换算为简短风力级别文本（例如 "2级"），适配 164px 天气卡。 */

@@ -1,4 +1,4 @@
-"""功能：校验根证书、天气映射、QR 配网格式及墨迹流式解析分块边界逻辑。
+"""功能：校验根证书、天气映射、QR 配网格式及腾讯地区配置与日预报。
 
 参数：无，使用项目内的证书与源码，避免依赖外部网络。
 用法：python -X utf8 tests/test_network_weather.py
@@ -44,12 +44,30 @@ def test_weather_mappers_parity() -> None:
         assert kw in mappers
 
 
-def test_moji_streaming_window_safety() -> None:
-    parser = (ROOT / 'firmware' / 'src' / 'net' / 'moji_stream_parser.cpp').read_text(encoding='utf-8')
-    hdr = (ROOT / 'firmware' / 'include' / 'net' / 'moji_stream_parser.h').read_text(encoding='utf-8')
-    assert 'kWindowCap = 1280' in hdr
-    assert '65536' not in hdr
-    assert 'memmove' in parser
+def test_tencent_parser() -> None:
+    """无参数；直接运行本脚本时优先执行本机样本，无本机编译器则只检查目标平台语法。"""
+    import os
+    import shutil
+    import subprocess
+    fw = ROOT / 'firmware'
+    includes = ['-Iinclude', '-I.pio/libdeps/esp32dev_16mb/ArduinoJson/src']
+    args = ['-std=c++14', *includes, '../tests/tencent_weather.cpp', 'src/net/tencent_weather.cpp']
+    compiler = shutil.which('g++') or shutil.which('clang++')
+    if not compiler:
+        core = Path(os.environ.get('PLATFORMIO_CORE_DIR', ROOT / '.pio-core'))
+        xtensa = core.resolve() / 'packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-g++'
+        subprocess.run([str(xtensa), *args, '-fsyntax-only'], cwd=fw, check=True)
+        print('SKIP: 无本机 C++ 编译器，腾讯 JSON 样本仅交叉编译，未执行')
+        return
+    # 只链接不依赖 Arduino 和 mbedTLS 的真实映射，避免在测试中复制图标规则。
+    source = (fw / 'src/net/weather_mappers.cpp').read_text(encoding='utf-8')
+    mappings = source[source.index('ui::WeatherIconId mapChinese'):source.index('bool validateCustom')]
+    unit = '#include <cstdio>\n#include <cstring>\n#include "net/weather_types.h"\nnamespace net {\n' + mappings + '}'
+    with tempfile.TemporaryDirectory() as folder:
+        exe = Path(folder) / 'weather.exe'
+        subprocess.run([compiler, *args, '-x', 'c++', '-', '-o', str(exe)], cwd=fw,
+                       input=unit, encoding='utf-8', check=True)
+        subprocess.run([str(exe)], check=True)
 
 
 def test_refresh_snapshot() -> None:
@@ -62,17 +80,12 @@ def test_refresh_snapshot() -> None:
     compiler = core.resolve() / 'packages/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-g++'
     probe = '''
 #include "net/weather_types.h"
-// 对真实配置结构执行连续操作，避免只验证前端模拟状态。
-constexpr bool mojiChanges() {
-  net::WeatherConfig cfg{};
-  if (!cfg.updateMojiUrl("https://tianqi.moji.com/weather/a", false)) return false;
-  cfg.provider = net::WeatherProvider::Amap;
-  if (!cfg.updateMojiUrl("", false) || cfg.mojiUrl[32] != 'a') return false;
-  if (cfg.updateMojiUrl("https://invalid.example/", false) || cfg.mojiUrl[32] != 'a') return false;
-  if (!cfg.updateMojiUrl("https://tianqi.moji.com/weather/b", false) || cfg.mojiUrl[32] != 'b') return false;
-  return cfg.updateMojiUrl("", true) && !cfg.mojiUrl[0];
-}
-static_assert(mojiChanges(), "moji write-only settings");
+static_assert(net::storedProvider(2) == net::WeatherProvider::Tencent, "migration");
+static_assert(net::storedProvider(3) == net::WeatherProvider::Tencent, "reload");
+static_assert(net::storedProvider(1) == net::WeatherProvider::Amap, "amap");
+static_assert(net::storedProvider(0) == net::WeatherProvider::OpenMeteo, "default");
+static_assert(net::queryByte(0xe5, 0) == '%' && net::queryByte(0xe5, 1) == 'E' &&
+              net::queryByte(0xe5, 2) == '5', "UTF-8 encoding");
 constexpr net::WeatherState sample(int days) {
   net::WeatherState w{};
   w.valid = true;
@@ -102,16 +115,17 @@ def test_saved_wifi_api() -> None:
     assert 'network_.connectSaved(ssid)' in server and 'network_.forgetSaved(ssid)' in server
 
 
-def test_moji_url_privacy() -> None:
+def test_weather_settings() -> None:
     """无参数；随本脚本运行，防止读取、保存和刷新共用的响应再次带出城市页地址。"""
     import subprocess
     server = (ROOT / 'firmware/src/web_server.cpp').read_text(encoding='utf-8')
     response = server.split('String ClockWebServer::buildWeatherStateJson() const {')[1].split('return body;')[0]
-    assert '"mojiUrl"' not in response, '天气响应泄露了墨迹地址'
-    assert '"hasMojiUrl"' in response and response.count('cfg.mojiUrl') == 1
+    for field in ('tencentProvince', 'tencentCity', 'tencentCounty'):
+        assert f'"{field}"' in response, field
+    assert '"amapKey"' not in response and '"amapKeyMask"' in response
     service = (ROOT / 'firmware/src/net/weather_service.cpp').read_text(encoding='utf-8')
-    assert 'prefs.getString("moji_url"' in service and 'prefs.putString("moji_url", merged.mojiUrl)' in service
-    assert 'http.begin(client, cfg.mojiUrl)' in service
+    assert 'prefs.getString("moji_url"' not in service and 'prefs.remove("moji_url")' in service
+    assert service.index('revision != configRevision_') < service.index('canPublishWeather(state_')
     # 直接加载网页服务模块，不启动监听端口；任何误发的请求都会让测试失败。
     probe = r'''
 import assert from 'node:assert/strict';
@@ -132,34 +146,34 @@ try {
   const scan = await api.scanWifiNetworks(true);
   assert.ok(scan.networks.every(item => item.ssid.startsWith('Demo-')));
   assert.ok(net.savedNetworks.every(saved => scan.networks.some(item => item.ssid === saved.ssid)));
-  const base = { provider: 'moji', cityName: '北京', latitude: 39.9, longitude: 116.4 };
-  const url = 'https://tianqi.moji.com/weather/china/example?test=private-marker';
-  function check(result, expected) {
-    assert.equal('mojiUrl' in result.config, false);
-    assert.equal(JSON.stringify(result).includes('private-marker'), false);
-    assert.equal(result.config.hasMojiUrl, expected);
-  }
-  check(await api.saveWeatherConfig(base, true), false);
-  check(await api.saveWeatherConfig({...base, mojiUrl: url}, true), true);
-  check(await api.saveWeatherConfig({...base, mojiUrl: '', provider: 'openmeteo'}, true), true);
-  check(await api.saveWeatherConfig({...base, provider: 'amap'}, true), true);
-  check(await api.saveWeatherConfig(base, true), true);
-  check(await api.triggerWeatherRefresh(true), true);
-  check(await api.saveWeatherConfig({...base, clearMojiUrl: true}, true), false);
+  const base = { provider: 'tencent', cityName: '北京', latitude: 39.9, longitude: 116.4 };
+  const save = changes => api.saveWeatherConfig({...base, ...changes}, true);
+  await assert.rejects(save({tencentProvince: '四川', tencentCity: ''}));
+  const saved = await save({tencentProvince:' 四川 ', tencentCity:'成都', tencentCounty:'成华区'});
+  assert.equal(saved.config.tencentProvince, '四川');
+  assert.equal(saved.state.cityName, '成华区');
+  for (const name of ['中'.repeat(22), 'A\nB', ' ']) await assert.rejects(save({tencentCity:name}));
+  const amap = await save({provider:'amap', amapKey:'private-marker'});
+  assert.equal(JSON.stringify(amap).includes('private-marker'), false);
+  assert.equal((await save({provider:'openmeteo'})).config.tencentCounty, '成华区');
+  assert.equal((await save({tencentCounty:''})).state.cityName, '成都');
+  const refreshed = await api.triggerWeatherRefresh(true);
+  assert.equal(refreshed.config.tencentCounty, '');
+  assert.equal(refreshed.config.hasAmapKey, true);
 } finally { await vite.close(); }
 '''
     subprocess.run(['node', '--input-type=module', '-'], input=probe, encoding='utf-8', cwd=ROOT / 'web', check=True)
 
 
 def main() -> None:
-    test_moji_url_privacy()
+    test_weather_settings()
     test_refresh_snapshot()
     test_saved_wifi_api()
     test_root_cas_bundle()
     test_qr_payload_fits_v3()
     test_weather_mappers_parity()
-    test_moji_streaming_window_safety()
-    print('PASS: root CAs (5 valid >= 2029), QR V3 capacity, weather mappers, and Moji streaming parser safety')
+    test_tencent_parser()
+    print('PASS: root CAs, QR V3 capacity, weather mappers and Tencent settings')
 
 
 if __name__ == '__main__':

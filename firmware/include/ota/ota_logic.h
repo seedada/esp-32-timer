@@ -13,6 +13,25 @@ constexpr uint32_t kMaxFirmwareBytes = 4194304UL;
 constexpr uint32_t kAutoConfirmDelayMs = 15000UL;
 // HTTP 响应先落回浏览器再触发重启，防止手机端误报断连失败
 constexpr uint32_t kRebootDelayMs = 1500UL;
+constexpr uint32_t kChunkBytes = 16UL * 1024;
+enum class ChunkAction { Reject, Write, Ack };
+
+/** written 为设备已接收字节，offset、length 为本片范围，total 为镜像大小。
+ * 例如首片应答丢失后重发 offset=0，只返回 16384 的确认位置，不再写 Flash。
+ * 先验证偏移再做减法，防止越界参数回绕；仅最后一片允许不足 16 KiB。
+ */
+constexpr ChunkAction chunkAction(uint32_t written, uint32_t offset, uint32_t length, uint32_t total) {
+  return offset >= total || offset % kChunkBytes || written > total ||
+         length != (total - offset < kChunkBytes ? total - offset : kChunkBytes)
+             ? ChunkAction::Reject
+             : offset == written ? ChunkAction::Write
+             : offset + length == written ? ChunkAction::Ack : ChunkAction::Reject;
+}
+
+/** now 和 last 均取 millis()，例如跨计数回绕后仍按实际空闲时长释放会话。 */
+constexpr bool sessionExpired(uint32_t now, uint32_t last) {
+  return static_cast<uint32_t>(now - last) >= 180000UL;
+}
 
 /**
  * 功能：校验待升级文件大小是否落在 ESP32 应用分区合法范围内。

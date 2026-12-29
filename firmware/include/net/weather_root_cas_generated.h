@@ -4,7 +4,7 @@
 
 namespace net {
 
-/** 功能：内置 5 张长期根证书集合（Open-Meteo / 高德 / 墨迹），不绑定叶证书。 */
+/** 功能：内置 5 张长期根证书集合（Open-Meteo / 高德 / 腾讯），不绑定叶证书。 */
 constexpr const char* kWeatherRootCasPem =
     // ISRG Root X1 (notAfter: Jun  4 11:04:38 2035 GMT)
     "-----BEGIN CERTIFICATE-----\n"

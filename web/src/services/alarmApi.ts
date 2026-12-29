@@ -1,6 +1,7 @@
 /**
  * 功能：封装闹钟/整点报时配置与蜂鸣器试响/停音 API，支持 ?preview=1 电脑端模拟。
  */
+import { deviceRequest } from './deviceRequest.ts';
 import type {
   AlarmConfig,
   AlarmConfigResponse,
@@ -46,7 +47,7 @@ async function parseJson<T>(res: Response): Promise<T> {
 
 export async function loadAlarmConfig(isMock: boolean): Promise<AlarmConfigResponse> {
   if (isMock) return cloneMock();
-  return parseJson<AlarmConfigResponse>(await fetch('/api/alarm/config', { cache: 'no-store' }));
+  return parseJson<AlarmConfigResponse>(await deviceRequest('/api/alarm/config', { cache: 'no-store' }));
 }
 
 export async function saveAlarmConfig(
@@ -63,7 +64,7 @@ export async function saveAlarmConfig(
     return cloneMock();
   }
   return parseJson<AlarmConfigResponse>(
-    await fetch('/api/alarm/config', {
+    await deviceRequest('/api/alarm/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(cfg),
@@ -85,7 +86,7 @@ export async function loadBuzzerStatus(isMock: boolean): Promise<BuzzerStatusRes
       totalMs: MOCK_ALARM_STATE.runtime.ringing ? 1200 : 0,
     };
   }
-  return parseJson<BuzzerStatusResponse>(await fetch('/api/buzzer/status', { cache: 'no-store' }));
+  return parseJson<BuzzerStatusResponse>(await deviceRequest('/api/buzzer/status', { cache: 'no-store' }));
 }
 
 export async function testBuzzer(
@@ -106,7 +107,7 @@ export async function testBuzzer(
     return loadBuzzerStatus(true);
   }
   return parseJson<BuzzerStatusResponse>(
-    await fetch('/api/buzzer/test', {
+    await deviceRequest('/api/buzzer/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pattern }),
@@ -124,5 +125,5 @@ export async function stopBuzzer(isMock: boolean): Promise<BuzzerStatusResponse>
     MOCK_ALARM_STATE.runtime.reason = 'none';
     return loadBuzzerStatus(true);
   }
-  return parseJson<BuzzerStatusResponse>(await fetch('/api/buzzer/stop', { method: 'POST' }));
+  return parseJson<BuzzerStatusResponse>(await deviceRequest('/api/buzzer/stop', { method: 'POST' }));
 }

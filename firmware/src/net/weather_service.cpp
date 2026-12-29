@@ -1,5 +1,5 @@
 #include "net/weather_service.h"
-#include "net/moji_stream_parser.h"
+#include "net/tencent_weather.h"
 #include "net/weather_mappers.h"
 #include "net/weather_root_cas_generated.h"
 #include <ArduinoJson.h>
@@ -30,6 +30,25 @@ bool parseAmapTemp(const char* text, float& value) {
   if (end == text || *end || !isfinite(parsed) || parsed < -100 || parsed > 100) return false;
   value = parsed;
   return true;
+}
+
+/** 切换来源或新建请求时用 cfg 设置快照，例如 prepareCity(config_, state_)。
+ * 屏幕标签比配置短，截断位置必须退回 UTF-8 字符边界，不能改变实际请求的地名。
+ */
+void prepareCity(const WeatherConfig& cfg, WeatherState& state) {
+  state.provider = cfg.provider;
+  const char* name = cfg.cityName;
+  if (cfg.provider == WeatherProvider::Tencent) {
+    name = cfg.tencentCounty[0] ? cfg.tencentCounty : cfg.tencentCity;
+    if (cfg.needsRegion()) {
+      strlcpy(state.lastError, "请填写腾讯天气省市", sizeof(state.lastError));
+      name = "";
+    }
+  }
+  size_t n = strnlen(name, sizeof(state.cityName) - 1);
+  while (n && (name[n] & 0xc0) == 0x80) --n;
+  memcpy(state.cityName, name, n);
+  state.cityName[n] = '\0';
 }
 
 bool currentIsNight() {
@@ -90,8 +109,7 @@ void WeatherService::begin(NetworkManager& network) {
   loadConfig();
   loadCustomCa();
   if (lock_) {
-    state_.provider = config_.provider;
-    strlcpy(state_.cityName, config_.cityName, sizeof(state_.cityName));
+    prepareCity(config_, state_);
   }
   xTaskCreate(workerEntry, "weather", 10240, this, 1, &task_);
 }
@@ -100,17 +118,19 @@ void WeatherService::loadConfig() {
   Preferences prefs;
   if (!prefs.begin(kWxNvsNamespace, true)) return;
   uint8_t p = prefs.getUChar("provider", static_cast<uint8_t>(WeatherProvider::OpenMeteo));
-  if (p <= static_cast<uint8_t>(WeatherProvider::Moji)) {
-    config_.provider = static_cast<WeatherProvider>(p);
-  }
+  config_.provider = storedProvider(p);
   String city = prefs.getString("city", config_.cityName);
   strlcpy(config_.cityName, city.c_str(), sizeof(config_.cityName));
   config_.latitude = prefs.getDouble("lat", config_.latitude);
   config_.longitude = prefs.getDouble("lon", config_.longitude);
   String key = prefs.getString("amap_key", "");
   strlcpy(config_.amapKey, key.c_str(), sizeof(config_.amapKey));
-  String moji = prefs.getString("moji_url", "");
-  strlcpy(config_.mojiUrl, moji.c_str(), sizeof(config_.mojiUrl));
+  // 编号 2 没有可用地区；即使上次保存中断也不能从半写入的数据推断城市。
+  if (p != 2) {
+    prefs.getString("tx_province", config_.tencentProvince, sizeof(config_.tencentProvince));
+    prefs.getString("tx_city", config_.tencentCity, sizeof(config_.tencentCity));
+    prefs.getString("tx_county", config_.tencentCounty, sizeof(config_.tencentCounty));
+  }
   prefs.end();
 }
 
@@ -153,42 +173,42 @@ bool WeatherService::hasCustomCa() const {
   return present;
 }
 
-bool WeatherService::updateConfig(const WeatherConfig& next, bool keepExistingAmapKey) {
-  if (next.latitude < -90.0 || next.latitude > 90.0 || next.longitude < -180.0 || next.longitude > 180.0) {
-    return false;
-  }
-  if (next.provider == WeatherProvider::Moji && strlen(next.mojiUrl) > 0 &&
-      !WeatherConfig::isMojiPage(next.mojiUrl)) {
-    return false;
-  }
-
-  WeatherConfig merged = next;
-  // 内存配置未能更新时不能继续写 NVS，否则重启前后使用的地址会不一致。
-  if (!lock_ || xSemaphoreTake(lock_, pdMS_TO_TICKS(100)) != pdTRUE) return false;
-  {
-    if (keepExistingAmapKey) {
-      strlcpy(merged.amapKey, config_.amapKey, sizeof(merged.amapKey));
-    }
-    config_ = merged;
-    ++configRevision_;
-    if (!state_.valid) {
-      state_.provider = merged.provider;
-      strlcpy(state_.cityName, merged.cityName, sizeof(state_.cityName));
-    }
-    // 配置变化后失效高德行政区缓存，保证新城市立即生效
-    cachedAmapAdcode_[0] = '\0';
-    xSemaphoreGive(lock_);
-  }
-
+bool WeatherService::updateConfig(const WeatherConfig& next) {
   Preferences prefs;
-  if (!prefs.begin(kWxNvsNamespace, false)) return false;
-  prefs.putUChar("provider", static_cast<uint8_t>(merged.provider));
-  prefs.putString("city", merged.cityName);
-  prefs.putDouble("lat", merged.latitude);
-  prefs.putDouble("lon", merged.longitude);
-  prefs.putString("amap_key", merged.amapKey);
-  prefs.putString("moji_url", merged.mojiUrl);
+  if (!lock_ || !prefs.begin(kWxNvsNamespace, false)) return false;
+  // putString 写空串和失败都返回 0，因此清空区县或密钥时直接删除对应键。
+  auto saveText = [&](const char* key, const char* value) {
+    return *value ? prefs.putString(key, value) == strlen(value)
+                  : !prefs.isKey(key) || prefs.remove(key);
+  };
+  const bool saved = saveText("tx_province", next.tencentProvince) &&
+                     saveText("tx_city", next.tencentCity) && saveText("tx_county", next.tencentCounty) &&
+                     saveText("city", next.cityName) && saveText("amap_key", next.amapKey) &&
+                     prefs.putDouble("lat", next.latitude) == sizeof(double) &&
+                     prefs.putDouble("lon", next.longitude) == sizeof(double) &&
+                     prefs.putUChar("provider", static_cast<uint8_t>(next.provider)) == 1;
+  // 仅清理旧键，不读取原地址。删除失败时键仍存在，下次成功保存再尝试。
+  if (saved && prefs.isKey("moji_url")) prefs.remove("moji_url");
   prefs.end();
+  if (!saved) return false;
+
+  xSemaphoreTake(lock_, portMAX_DELAY);
+  const bool changed = config_.provider != next.provider ||
+      (next.provider == WeatherProvider::Tencent ?
+       strcmp(config_.tencentProvince, next.tencentProvince) || strcmp(config_.tencentCity, next.tencentCity) ||
+       strcmp(config_.tencentCounty, next.tencentCounty) :
+       config_.latitude != next.latitude || config_.longitude != next.longitude);
+  config_ = next;
+  ++configRevision_;
+  if (changed) {
+    // 城市切换会清空显示值，但旧 HTTPS 任务真正退出前，OTA 不能接管内存。
+    const bool loading = state_.loading;
+    state_ = WeatherState{};
+    state_.loading = loading;
+  }
+  prepareCity(next, state_);
+  cachedAmapAdcode_[0] = '\0';
+  xSemaphoreGive(lock_);
 
   requestRefresh();
   return true;
@@ -226,6 +246,15 @@ void WeatherService::clearCustomCa() {
   }
 }
 
+// 与 worker 设置 loading 共用互斥锁，避免检查空闲后、分配升级缓冲前又启动 TLS。
+bool WeatherService::pauseForOta(bool pause) {
+  if (!lock_ || xSemaphoreTake(lock_, portMAX_DELAY) != pdTRUE) return false;
+  const bool allowed = !pause || !state_.loading;
+  if (allowed) otaPaused_ = pause;
+  xSemaphoreGive(lock_);
+  return allowed;
+}
+
 void WeatherService::requestRefresh() {
   refreshRequested_ = true;
   if (task_ != nullptr) {
@@ -246,6 +275,11 @@ void WeatherService::runWorker() {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
     if (!network_ || !network_->isConnected()) continue;
+    // 未配置时保留地区提示，不让校时和堆检查的错误覆盖它。
+    if (!lock_ || xSemaphoreTake(lock_, portMAX_DELAY) != pdTRUE) continue;
+    const bool waitingForRegion = otaPaused_ || config_.needsRegion();
+    xSemaphoreGive(lock_);
+    if (waitingForRegion) continue;
     // 强制先完成 NTP 校时，杜绝 1970 年时钟导致误报证书过期
     if (time(nullptr) < kValidEpochThreshold) {
       if (lock_ && xSemaphoreTake(lock_, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -287,6 +321,12 @@ void WeatherService::runWorker() {
     WeatherConfig cfgSnap;
     String caSnap;
     if (!lock_ || xSemaphoreTake(lock_, portMAX_DELAY) != pdTRUE) continue;
+    // 堆检查期间 OTA 可能已开始；在同一个临界区决定能否占用 TLS 资源。
+    if (otaPaused_) {
+      refreshRequested_ = true;
+      xSemaphoreGive(lock_);
+      continue;
+    }
     const uint32_t revision = configRevision_;
     cfgSnap = config_;
     caSnap = customCaPem_;
@@ -294,8 +334,7 @@ void WeatherService::runWorker() {
     xSemaphoreGive(lock_);
 
     WeatherState next;
-    next.provider = cfgSnap.provider;
-    strlcpy(next.cityName, cfgSnap.cityName, sizeof(next.cityName));
+    prepareCity(cfgSnap, next);
     const char* customCaPtr = caSnap.length() > 0 ? caSnap.c_str() : nullptr;
     bool ok = fetchCurrentProvider(cfgSnap, customCaPtr, next);
 
@@ -328,7 +367,7 @@ bool WeatherService::fetchCurrentProvider(const WeatherConfig& cfg,
   out.usedCustomCa = usingCustom;
   auto runWithCa = [&](const char* caPtr) {
     if (cfg.provider == WeatherProvider::Amap) return fetchAmap(cfg, caPtr, out);
-    if (cfg.provider == WeatherProvider::Moji) return fetchMoji(cfg, caPtr, out);
+    if (cfg.provider == WeatherProvider::Tencent) return fetchTencent(cfg, caPtr, out);
     return fetchOpenMeteo(cfg, caPtr, out);
   };
 
@@ -529,62 +568,36 @@ bool WeatherService::fetchAmap(const WeatherConfig& cfg, const char* caPem, Weat
   return true;
 }
 
-bool WeatherService::fetchMoji(const WeatherConfig& cfg, const char* caPem, WeatherState& out) {
-  if (!WeatherConfig::isMojiPage(cfg.mojiUrl)) {
-    strlcpy(out.lastError, "请填写 https://tianqi.moji.com/weather/ 地址", sizeof(out.lastError));
+/** cfg 只提供地名，caPem 沿用天气服务的验证策略，out 由 worker 决定是否发布。
+ * 例如四川 / 成都不传 county；固定接口只请求实况与日预报，避免下载 48 条逐小时数据。
+ */
+bool WeatherService::fetchTencent(const WeatherConfig& cfg, const char* caPem, WeatherState& out) {
+  String url;
+  if (!url.reserve(704)) {
+    strlcpy(out.lastError, "天气请求内存不足", sizeof(out.lastError));
     return false;
   }
-  WiFiClientSecure client;
-  client.setCACert(caPem);
-  client.setHandshakeTimeout(8);
-  HTTPClient http;
-  http.setUserAgent("ESP32WeatherClock/2.0");
-  http.setConnectTimeout(6000);
-  http.setTimeout(8000);
-  http.useHTTP10(true);
-  out.tlsErrorCode = 0;
-
-  if (!http.begin(client, cfg.mojiUrl)) {
-    strlcpy(out.lastError, "墨迹 HTTPS 初始化失败", sizeof(out.lastError));
-    return false;
-  }
-  int code = http.GET();
-  if (code != 200) {
-    char detail[96] = {0};
-    int tls = client.lastError(detail, sizeof(detail));
-    out.tlsErrorCode = tls;
-    snprintf(out.lastError,
-             sizeof(out.lastError),
-             (code < 0 && tls != 0) ? "墨迹 TLS 校验失败(%d)" : "墨迹请求失败(%d)",
-             (code < 0 && tls != 0) ? tls : code);
-    http.end();
-    return false;
-  }
-
-  // 流式分块读取 + 滑窗解析，严禁把 65 KB HTML 一次性载入堆内存
-  MojiStreamParser parser;
-  parser.reset();
-  WiFiClient* stream = http.getStreamPtr();
-  uint32_t started = millis();
-  size_t totalRead = 0;
-  char chunk[512];
-  while ((http.connected() || stream->available()) &&
-         totalRead < 65536U &&
-         (millis() - started) < 10000UL) {
-    int avail = stream->available();
-    if (avail > 0) {
-      size_t want = static_cast<size_t>(avail) > sizeof(chunk) ? sizeof(chunk) : static_cast<size_t>(avail);
-      size_t got = stream->readBytes(chunk, want);
-      if (got > 0) {
-        parser.feed(chunk, got);
-        totalRead += got;
-      }
-    } else {
-      vTaskDelay(pdMS_TO_TICKS(10));
+  url = "https://wis.qq.com/weather/common?source=pc&weather_type=observe%7Cforecast_24h";
+  auto region = [&](const char* key, const char* text) {
+    url += key;
+    for (; *text; ++text) {
+      for (unsigned i = 0; i < 3; ++i) url += queryByte(static_cast<uint8_t>(*text), i);
     }
+  };
+  region("&province=", cfg.tencentProvince);
+  region("&city=", cfg.tencentCity);
+  if (cfg.tencentCounty[0]) region("&county=", cfg.tencentCounty);
+  StaticJsonDocument<512> filter;
+  tencentFilter(filter);
+  DynamicJsonDocument doc(3072);
+  String error;
+  out.lastError[0] = '\0';
+  if (filter.overflowed() || !doc.capacity() ||
+      !httpsGetJsonFiltered(url, caPem, filter, doc, out.tlsErrorCode, error) || doc.overflowed()) {
+    strlcpy(out.lastError, error.length() ? error.c_str() : "天气解析内存不足", sizeof(out.lastError));
+    return false;
   }
-  http.end();
-  return parser.finish(out, currentIsNight());
+  return parseTencent(doc, time(nullptr), out);
 }
 
 }  // namespace net

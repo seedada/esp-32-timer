@@ -3,6 +3,7 @@
  * 参数：开发时未配置 VITE_DEVICE_HOST 默认模拟；?mock=1 / ?preview=1 可强制模拟。
  * 用法：const { data, isMock } = await loadSystemInfo();
  */
+import { deviceRequest } from './deviceRequest.ts';
 import type { SystemInfo } from '../types/device';
 import type { ThemeKind, UiConfig, UiConfigResponse } from '../types/ui';
 import { resolveAppliedBrightness, resolveEffectiveTheme } from '../utils/appearance';
@@ -72,9 +73,8 @@ export async function loadSystemInfo(): Promise<ApiResult<SystemInfo>> {
     return { data: structuredClone(MOCK_SYSTEM_INFO), isMock: true };
   }
   try {
-    const response = await fetch('/api/system/info', {
+    const response = await deviceRequest('/api/system/info', {
       cache: 'no-store',
-      signal: AbortSignal.timeout?.(6000),
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) {
@@ -91,7 +91,7 @@ export async function loadUiConfig(): Promise<ApiResult<UiConfigResponse>> {
     return { data: buildMockUiResponse(), isMock: true };
   }
   try {
-    const response = await fetch('/api/ui/config', {
+    const response = await deviceRequest('/api/ui/config', {
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) {
@@ -110,7 +110,7 @@ export async function saveUiConfig(next: UiConfig, forceMock: boolean): Promise<
     mockPreviewBrightness = null;
     return { data: buildMockUiResponse(), isMock: true };
   }
-  const response = await fetch('/api/ui/config', {
+  const response = await deviceRequest('/api/ui/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(next),
@@ -137,7 +137,7 @@ export async function sendUiPreview(
     }
     return { data: buildMockUiResponse(), isMock: true };
   }
-  const response = await fetch('/api/ui/preview', {
+  const response = await deviceRequest('/api/ui/preview', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(payload),

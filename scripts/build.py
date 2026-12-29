@@ -77,6 +77,7 @@ def prepare_venv(env: dict[str, str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description='天气时钟 v2 离线构建脚本')
     parser.add_argument('--skip-web', action='store_true', help='跳过前端 pnpm 构建')
+    parser.add_argument('--diagnostic', action='store_true', help='启用只读 /diag 耗时诊断页')
     args = parser.parse_args()
 
     env = os.environ.copy()
@@ -126,6 +127,9 @@ def main() -> int:
         else:
             build_pio_core = build_root / '.pio-core'
         build_env = env.copy()
+        # 只传给本次 PlatformIO 子进程，下次不带 --diagnostic 时仍构建普通固件。
+        if args.diagnostic:
+            build_env['PLATFORMIO_BUILD_FLAGS'] = (env.get('PLATFORMIO_BUILD_FLAGS', '') + ' -DCLOCK_LATENCY=1').strip()
         build_env['PLATFORMIO_CORE_DIR'] = str(build_pio_core)
         # 固定版本的构建无需遥测或定期查询新版本；PlatformIO 6.1.18 的间隔单位为天，0 会每次检查。
         build_env['PLATFORMIO_SETTING_ENABLE_TELEMETRY'] = 'false'

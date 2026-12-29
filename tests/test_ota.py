@@ -23,6 +23,19 @@ def test_ota_logic_cpp_syntax() -> None:
         'static_assert(ota::kMaxFirmwareBytes == 4194304UL, "max size");',
         'static_assert(ota::kAutoConfirmDelayMs == 15000UL, "confirm 15s");',
         'static_assert(ota::kRebootDelayMs == 1500UL, "reboot delay");',
+        # 直接编译生产分片决策，丢失应答时只能确认，不能向备用槽重复追加。
+        'using namespace ota;',
+        'static_assert(chunkAction(0, 0, 16384, 65537) == ChunkAction::Write, "first");',
+        'static_assert(chunkAction(16384, 0, 16384, 65537) == ChunkAction::Ack, "lost ack");',
+        'static_assert(chunkAction(16384, 32768, 16384, 65537) == ChunkAction::Reject, "gap");',
+        'static_assert(chunkAction(16384, 1, 16384, 65537) == ChunkAction::Reject, "overlap");',
+        'static_assert(chunkAction(0, 0, 100, 65537) == ChunkAction::Reject, "partial");',
+        'static_assert(chunkAction(65536, 65536, 1, 65537) == ChunkAction::Write, "tail");',
+        'static_assert(chunkAction(65537, 65536, 1, 65537) == ChunkAction::Ack, "tail ack");',
+        'static_assert(chunkAction(65537, 65537, 0, 65537) == ChunkAction::Reject, "empty");',
+        'static_assert(chunkAction(0, 0xffffffff, 1, 65537) == ChunkAction::Reject, "overflow");',
+        'static_assert(!sessionExpired(179999, 0) && sessionExpired(180000, 0), "expire");',
+        'static_assert(!sessionExpired(100, 0xfffffff0), "millis wrap");',
     ])
     res = subprocess.run(
         [str(compiler), '-std=c++11', '-x', 'c++', '-Iinclude', '-fsyntax-only', '-'],
@@ -91,7 +104,9 @@ def main() -> None:
     test_ota_logic_cpp_syntax()
     test_ota_safety_invariants()
     test_js_md5_vectors()
-    print('PASS: ota_logic.h syntax, safety invariants, and JS MD5 tests')
+    # 在内存中模拟设备收片和应答丢失，不向局域网发送任何升级请求。
+    subprocess.run(['node', 'tests/ota_upload.cjs'], cwd=ROOT, check=True)
+    print('PASS: OTA chunk boundaries, resume, safety invariants and JS MD5 tests')
 
 
 if __name__ == '__main__':

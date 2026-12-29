@@ -4,6 +4,7 @@ import subprocess
 
 
 def test_dashboard():
+    subprocess.run(['node', '--test', 'tests/device_requests.cjs'], cwd=Path(__file__).resolve().parents[1], check=True)
     # 不启动代理。仅替换设备请求和计时器，让 3 秒轮询、请求失败和恢复可重复触发。
     subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e', r'''
 import { readFileSync } from 'node:fs';
@@ -82,6 +83,21 @@ await check('断线冻结运行时间，保留上次数据，恢复后重新校�
   assert.equal(d.app.offline.value,false);
   assert.equal(d.app.liveUptimeOffset.value,0);
   assert.equal(d.app.systemInfo.value.uptimeSeconds,100);
+});
+await check('系统未响应不继续排队加载配置，恢复后同步网络天气但不重置外观', async()=>{
+  let up=false, network=0, weather=0, ui=0;
+  const d=await dashboard(false,{
+    loadSystemInfo:async()=>{if(!up)throw Error('设备忙'); return {data:{},isMock:false}},
+    loadNetworkStatus:async()=>{network++;return {connected:false}},
+    loadWeatherConfig:async()=>{weather++;return {state:{valid:true}}},
+    loadUiConfig:async()=>{ui++; return {data:{config:{},runtime:{}},isMock:false}},
+  });
+  assert.deepEqual([network,weather,ui],[0,0,0]);
+  up=true; await d.poll();
+  up=false; await d.poll(); await d.poll();
+  assert.equal(d.app.offline.value,true);
+  up=true; await d.poll(); await d.poll();
+  assert.deepEqual([network,weather,ui],[2,2,1]);
 });
 await check('预览与实体屏单精度舍入一致，原始气压不变',async()=>{
   for(const [p,expected] of [[101.35,'101.4'],[101.8499985,'101.9'],[101.3499,'101.3'],[101.42,'101.4'],[100,'100.0']]) {

@@ -9,7 +9,7 @@
 namespace net {
 
 /**
- * 功能：低内存多源天气后台服务（默认 Open-Meteo 免 Key，备选高德免费 Key 与墨迹流式解析）。
+ * 功能：低内存多源天气后台服务（默认 Open-Meteo 免 Key，备选高德免费 Key 与腾讯天气）。
  * 原因：所有 HTTPS 都在独立后台任务执行并使用内嵌 5 张长期根证书，避免阻塞 WebServer 或因叶证书续期失效。
  */
 class WeatherService {
@@ -23,10 +23,13 @@ class WeatherService {
   WeatherState state() const;
   bool hasCustomCa() const;
 
-  bool updateConfig(const WeatherConfig& next, bool keepExistingAmapKey);
+  // 网页从 readConfig 快照修改，未提交的字段保持原值；仅持久化成功才通知刷新。
+  bool updateConfig(const WeatherConfig& next);
   bool saveCustomCa(const String& pem, String& errorOut);
   void clearCustomCa();
   void requestRefresh();
+  /** OTA 开始调用 pauseForOta(true)，若已有 HTTPS 请求则返回 false；失败或超时传 false 释放。 */
+  bool pauseForOta(bool pause);
 
  private:
   void loadConfig();
@@ -36,10 +39,11 @@ class WeatherService {
   bool fetchCurrentProvider(const WeatherConfig& cfg, const char* customCaPem, WeatherState& out);
   bool fetchOpenMeteo(const WeatherConfig& cfg, const char* caPem, WeatherState& out);
   bool fetchAmap(const WeatherConfig& cfg, const char* caPem, WeatherState& out);
-  bool fetchMoji(const WeatherConfig& cfg, const char* caPem, WeatherState& out);
+  bool fetchTencent(const WeatherConfig& cfg, const char* caPem, WeatherState& out);
 
   NetworkManager* network_ = nullptr;
   SemaphoreHandle_t lock_ = nullptr;
+  bool otaPaused_ = false;
   TaskHandle_t task_ = nullptr;
 
   // 切换城市或天气源时，旧请求可能仍在传输，不能让它覆盖新配置的结果。

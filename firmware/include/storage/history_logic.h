@@ -7,7 +7,9 @@
 
 namespace storage {
 
-// 单份月度日志达到 1 MiB 后停止追加，防止占满 TF 卡且避免软件 SPI 扫大文件拖慢系统
+// 每次请求限制软件 SPI 读取量，避免连续扫描整个月文件阻塞主循环。
+constexpr uint32_t kHistoryChunkBytes = 32768UL;
+// 单份日志达到 1 MiB 后停止追加，防止占满 TF 卡
 constexpr uint32_t kHistoryMaxFileBytes = 1048576UL;
 // 软件 SPI 实测读速偏慢，图表预览只读首行表头与末尾 64 KiB 窗口，保护主循环与屏幕响应
 constexpr uint32_t kHistoryPreviewTailBytes = 65536UL;
@@ -21,26 +23,45 @@ constexpr uint32_t kHistoryMaxIntervalSec = 86400U;
 constexpr const char* kHistoryDirPath = "/clock_v2";
 constexpr const char* kHistoryProbePath = "/clock_v2/_write_probe.tmp";
 constexpr const char* kHistoryProbePayload = "CLOCK_V2_PROBE_OK:2026\n";
-constexpr const char* kHistoryCsvHeader = "time,indoor_c,outdoor_c,outdoor_hum,pressure_kpa,weather";
+constexpr const char* kHistoryCsvHeader = "time,indoor_c,indoor_hum,outdoor_c,outdoor_hum,pressure_kpa,weather";
 
 /**
- * 功能：单条内存历史采样，固定 20 字节以控制 ESP32 无 PSRAM 环境的静态 RAM 占用。
- * 参数：epoch 为 UTC 秒时间戳；缺测数值统一存 NAN，严禁伪造室内湿度。
- * 用法：HistorySample s{now, indoorC, pressureKpa, outdoorC, outdoorHum};
+ * 功能：按固定文件名匹配分块请求，避免为查询历史开放任意 CSV。模板中的 # 仅匹配一位数字。
+ * 参数：path 是相对路径，pattern 是固件内置模板；递归深度受模板长度限制。
+ * 用法：isHistoryChunkPath("clock_v2/day_20261222.csv")，不需要先枚举目录。
+ */
+constexpr bool matchesHistoryName(const char* path, const char* pattern) {
+  return !*pattern ? !*path :
+      (*pattern == '#' ? (*path >= '0' && *path <= '9') : *path == *pattern) &&
+      matchesHistoryName(path + 1, pattern + 1);
+}
+
+constexpr bool isHistoryChunkPath(const char* path) {
+  return matchesHistoryName(path, "clock_v2/day_########.csv") ||
+         matchesHistoryName(path, "clock_v2/log_######.csv") ||
+         matchesHistoryName(path, "t.csv") || matchesHistoryName(path, "w.csv") ||
+         matchesHistoryName(path, "2025v.csv");
+}
+
+/**
+ * 功能：限制每条内存采样占用，缺测值用 NAN 区别于有效的 0% 湿度。
+ * 参数：epoch 为 UTC 秒时间戳，indoorHum 为室内相对湿度百分比。
+ * 用法：HistorySample s; s.epoch = now; s.indoorHum = 52.5f;
  */
 struct HistorySample {
   uint32_t epoch = 0;
   float indoorC = NAN;
+  float indoorHum = NAN;
   float pressureKpa = NAN;
   float outdoorC = NAN;
   float outdoorHum = NAN;
 };
 
-static_assert(sizeof(HistorySample) == 20, "HistorySample must stay compact at 20 bytes");
+static_assert(sizeof(HistorySample) == 24, "HistorySample must stay compact at 24 bytes");
 
 /**
  * 功能：定长环形历史缓冲，保留最近 Capacity 条有效采样供开机后秒开趋势曲线。
- * 参数：Capacity 模板参数指定最大条数（默认 144 条约 2.8 KB）。
+ * 参数：Capacity 模板参数指定最大条数（默认 144 条约 3.4 KiB）。
  * 用法：HistoryRingBuffer<144> ring; ring.push(sample); const HistorySample& s = ring.at(0);
  */
 template <size_t Capacity>

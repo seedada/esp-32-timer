@@ -8,8 +8,19 @@ namespace net {
 enum class WeatherProvider : uint8_t {
   OpenMeteo = 0,
   Amap = 1,
-  Moji = 2,
+  Tencent = 3,
 };
+
+/** NVS 的 2 是旧来源，只迁移选择，不猜测地区。例如 storedProvider(2) 等待填写省市。 */
+constexpr WeatherProvider storedProvider(uint8_t id) {
+  return id == 1 ? WeatherProvider::Amap :
+         (id == 2 || id == 3) ? WeatherProvider::Tencent : WeatherProvider::OpenMeteo;
+}
+
+/** 对地名的每个 UTF-8 字节编码，位置 0..2 对应百分号和两个十六进制位，例如 0xE5 → %E5。 */
+constexpr char queryByte(uint8_t byte, unsigned position) {
+  return !position ? '%' : "0123456789ABCDEF"[position == 1 ? byte >> 4 : byte & 15];
+}
 
 /** 功能：持久化于独立 NVS 命名空间 clock_v2_wx 的天气配置。 */
 struct WeatherConfig {
@@ -18,26 +29,13 @@ struct WeatherConfig {
   double latitude = 39.9042;
   double longitude = 116.4074;
   char amapKey[65] = "";
-  char mojiUrl[200] = "";
+  char tencentProvince[64] = "";
+  char tencentCity[64] = "";
+  char tencentCounty[64] = "";
 
-  /** 地址可能带签名，禁止截断后覆盖有效配置。url 为空时保留，例如 updateMojiUrl("", true) 才清除。 */
-#if __cplusplus >= 201402L
-  constexpr
-#endif
-  bool updateMojiUrl(const char* url, bool clear) {
-    if (clear) {
-      mojiUrl[0] = '\0';
-    } else if (url[0]) {
-      const auto length = __builtin_strlen(url);
-      if (length >= sizeof(mojiUrl) || !isMojiPage(url)) return false;
-      for (unsigned i = 0; i <= length; ++i) mojiUrl[i] = url[i];
-    }
-    return true;
-  }
-
-  /** 保存与发起请求时都限定官方城市页，例：isMojiPage(cfg.mojiUrl)。 */
-  static constexpr bool isMojiPage(const char* url) {
-    return __builtin_strncmp(url, "https://tianqi.moji.com/weather/", 32) == 0;
+  // 旧地址不能推导出省市，例如升级后等待首次保存，而非请求默认坐标。
+  bool needsRegion() const {
+    return provider == WeatherProvider::Tencent && (!tencentProvince[0] || !tencentCity[0]);
   }
 };
 

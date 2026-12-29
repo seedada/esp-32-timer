@@ -1,4 +1,5 @@
 #include "web_server.h"
+#include "latency.h"
 #include "cpu_monitor.h"
 #include "hardware/board_pins.h"
 #include "net/weather_root_cas_generated.h"
@@ -29,6 +30,9 @@ void ClockWebServer::begin() {
   if (started_) return;
 
   startCpuMonitor();
+#ifdef CLOCK_LATENCY
+  latency::attach(server_);
+#endif
   server_.on("/api/system/info", HTTP_GET, [this]() { sendSystemInfo(); });
   server_.on("/api/ui/config", HTTP_GET, [this]() { sendUiConfig(); });
   server_.on("/api/ui/config", HTTP_POST, [this]() { handleUpdateUiConfig(); });
@@ -49,6 +53,9 @@ void ClockWebServer::begin() {
   server_.on("/api/history/probe", HTTP_POST, [this]() { handleHistoryProbe(); });
   server_.on("/api/history/ram", HTTP_GET, [this]() { history_.sendRamJson(server_); });
   server_.on("/api/history/files", HTTP_GET, [this]() { history_.sendFilesJson(server_); });
+  server_.on("/api/history/chunk", HTTP_GET, [this]() {
+    history_.sendCsvChunk(server_, server_.arg("path"), server_.arg("offset"));
+  });
   server_.on("/api/history/read", HTTP_GET, [this]() {
     history_.sendCsvPreview(server_, server_.arg("path"), server_.arg("begin"), server_.arg("end"));
   });
@@ -59,11 +66,12 @@ void ClockWebServer::begin() {
   server_.on("/api/ota/status", HTTP_GET, [this]() { sendOtaStatus(); });
   server_.on("/api/ota/confirm", HTTP_POST, [this]() { handleOtaConfirm(); });
   server_.on("/api/ota/rollback", HTTP_POST, [this]() { handleOtaRollback(); });
-  server_.on(
-      "/api/ota/upload",
-      HTTP_POST,
-      [this]() { ota_.handleUploadComplete(server_); },
-      [this]() { ota_.handleUploadChunk(server_); });
+  server_.on("/api/ota/start", HTTP_POST, [this]() { ota_.start(server_); });
+  server_.on("/api/ota/resume", HTTP_POST, [this]() { ota_.resume(server_); });
+  server_.on("/api/ota/chunk", HTTP_POST,
+             [this]() { ota_.commitChunk(server_); },
+             [this]() { ota_.receiveChunk(server_); });
+  server_.on("/api/ota/finish", HTTP_POST, [this]() { ota_.finish(server_); });
 
   server_.on("/api/buzzer/status", HTTP_GET, [this]() { sendBuzzerStatus(); });
   server_.on("/api/buzzer/test", HTTP_POST, [this]() { handleBuzzerTest(); });
@@ -104,14 +112,26 @@ void ClockWebServer::begin() {
   });
 
   // 提前注册 If-None-Match 以便静态资源 304 协商缓存生效
-  static const char* kCollectedHeaders[] = {"If-None-Match"};
-  server_.collectHeaders(kCollectedHeaders, 1);
+  static const char* kCollectedHeaders[] = {"If-None-Match", "Content-Type"};
+  server_.collectHeaders(kCollectedHeaders, 2);
+  // 若构建中间件未命中 Arduino 解析单元，必须链接失败，不能悄悄恢复无限等待。
+  clockBoundedParser();
+  // false 只取消无客户端时的等待，避免每次 webServer.tick() 都睡眠；由 loop 末尾让出 CPU。
+  server_.enableDelay(false);
   server_.begin();
   started_ = true;
 }
 
 void ClockWebServer::tick() {
-  if (started_) server_.handleClient();
+  if (!started_) return;
+  ota_.clearRequest();
+#ifdef CLOCK_LATENCY
+  latency::pollStart();
+#endif
+  server_.handleClient();
+#ifdef CLOCK_LATENCY
+  latency::pollEnd();
+#endif
 }
 
 void ClockWebServer::sendEmbeddedAsset(const char* route) {
@@ -423,8 +443,9 @@ String ClockWebServer::buildWeatherStateJson() const {
   size_t klen = strlen(cfg.amapKey);
   cfgObj["hasAmapKey"] = klen > 0;
   cfgObj["amapKeyMask"] = klen >= 4 ? String("****") + (cfg.amapKey + klen - 4) : (klen > 0 ? "****" : "");
-  // 城市路径和查询参数都可能含私人信息，所有天气响应只说明是否已配置。
-  cfgObj["hasMojiUrl"] = cfg.mojiUrl[0] != '\0';
+  cfgObj["tencentProvince"] = cfg.tencentProvince;
+  cfgObj["tencentCity"] = cfg.tencentCity;
+  cfgObj["tencentCounty"] = cfg.tencentCounty;
   cfgObj["hasCustomCa"] = weather_.hasCustomCa();
   cfgObj["builtinRootCaCount"] = static_cast<unsigned>(net::kWeatherRootCasCount);
 
@@ -488,22 +509,45 @@ void ClockWebServer::handleUpdateWeatherConfig() {
   if (doc.containsKey("cityName")) strlcpy(next.cityName, doc["cityName"] | "", sizeof(next.cityName));
   if (doc.containsKey("latitude")) next.latitude = doc["latitude"].as<double>();
   if (doc.containsKey("longitude")) next.longitude = doc["longitude"].as<double>();
-  bool keepKey = true;
-  if (doc.containsKey("amapKey")) {
-    const char* key = doc["amapKey"] | "";
-    if (key[0] != '\0') {
-      strlcpy(next.amapKey, key, sizeof(next.amapKey));
-      keepKey = false;
+  const char* key = doc["amapKey"] | "";
+  if (doc["clearAmapKey"] | false) next.amapKey[0] = '\0';
+  else if (*key) strlcpy(next.amapKey, key, sizeof(next.amapKey));
+
+  // 字段缺省时沿用 readConfig 快照；例如传空 tencentCounty 才清除区县。
+  auto region = [&](const char* field, char (&dest)[64]) {
+    if (!doc.containsKey(field)) return true;
+    JsonString value = doc[field].as<JsonString>();
+    if (!value) return false;
+    const char* start = value.c_str();
+    const char* end = start + value.size();
+    while (start < end && *start == ' ') ++start;
+    while (end > start && end[-1] == ' ') --end;
+    if (end - start >= sizeof(dest)) return false;
+    for (const char* p = start; p < end;) {
+      const uint8_t lead = *p++;
+      if (lead < 32 || lead == 127) return false;
+      if (lead < 128) continue;
+      if (lead < 0xc2 || lead > 0xf4) return false;
+      int count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+      if (end - p < count) return false;
+      // 排除 C1 控制符、过长编码、代理区和超出 Unicode 范围的码点。
+      const uint8_t second = *p;
+      if (((lead == 0xc2 || lead == 0xe0) && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
+          (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90)) return false;
+      while (count--) if ((*p++ & 0xc0) != 0x80) return false;
     }
-  }
-  if (doc.containsKey("clearAmapKey") && doc["clearAmapKey"].as<bool>()) {
-    next.amapKey[0] = '\0';
-    keepKey = false;
-  }
-  // 旧页面可能发送空串；只有显式布尔值 true 才能删除设备中保存的地址。
-  const bool clearMoji = doc["clearMojiUrl"].is<bool>() && doc["clearMojiUrl"].as<bool>();
-  if (!next.updateMojiUrl(doc["mojiUrl"] | "", clearMoji) || !weather_.updateConfig(next, keepKey)) {
+    memcpy(dest, start, end - start);
+    dest[end - start] = '\0';
+    return true;
+  };
+  if (!region("tencentProvince", next.tencentProvince) || !region("tencentCity", next.tencentCity) ||
+      !region("tencentCounty", next.tencentCounty) || next.needsRegion() ||
+      !(next.latitude >= -90 && next.latitude <= 90 && next.longitude >= -180 && next.longitude <= 180)) {
     server_.send(400, "application/json; charset=utf-8", "{\"error\":\"invalid_weather_config\"}");
+    return;
+  }
+  if (!weather_.updateConfig(next)) {
+    server_.send(500, "application/json; charset=utf-8", "{\"error\":\"weather_storage_failed\"}");
     return;
   }
   sendWeatherConfig();

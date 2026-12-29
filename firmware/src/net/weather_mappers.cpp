@@ -9,8 +9,8 @@ const char* weatherProviderToString(WeatherProvider provider) {
   switch (provider) {
     case WeatherProvider::Amap:
       return "amap";
-    case WeatherProvider::Moji:
-      return "moji";
+    case WeatherProvider::Tencent:
+      return "tencent";
     case WeatherProvider::OpenMeteo:
     default:
       return "openmeteo";
@@ -27,8 +27,8 @@ bool parseWeatherProvider(const char* text, WeatherProvider& out) {
     out = WeatherProvider::Amap;
     return true;
   }
-  if (strcmp(text, "moji") == 0) {
-    out = WeatherProvider::Moji;
+  if (strcmp(text, "tencent") == 0) {
+    out = WeatherProvider::Tencent;
     return true;
   }
   return false;

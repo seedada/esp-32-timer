@@ -51,6 +51,7 @@ class HistoryService {
                       const String& rawPath,
                       const String& beginDate,
                       const String& endDate) const;
+  void sendCsvChunk(WebServer& server, const String& rawPath, const String& rawOffset) const;
   void sendCsvDownload(WebServer& server, const String& rawPath) const;
 
  private:
@@ -58,7 +59,7 @@ class HistoryService {
   void persistConfig() const;
   void refreshCurrentLogMeta();
   bool appendSampleToTf(const HistorySample& sample, const char* weatherDesc);
-  void formatMonthlyPath(uint32_t epoch, char* out, size_t outCap) const;
+  void formatDailyPath(uint32_t epoch, char* out, size_t outCap) const;
 
   HardwareManager* hardware_ = nullptr;
   net::WeatherService* weather_ = nullptr;

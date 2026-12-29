@@ -2,6 +2,8 @@
 
 **本固件使用 Arduino-ESP32，该库及其使用受 GNU LGPL 2.1 或后续版本约束。** 本项目以 2.1 的条款规划交付。以下为工程操作指引，不是授权书、书面要约或法律意见。适用原文见 [随包 LGPL 2.1](licenses/Arduino-ESP32.txt)、[GNU 官方文本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)和[组件版权头](licenses/Arduino-headers.txt)。Arduino Team、Espressif Systems 等保留各自版权；独立的项目代码仍可使用 [MIT](LICENSE)。
 
+2026-12-29 修改：`firmware/tools/http_receive.py` 在构建目录从 WebServer 的 `Parsing.cpp` 生成 `ClockParsing.cpp`，限制请求行、头和 multipart 读取等待，不完整上传不进入提交。修改版沿用 LGPL-2.1-or-later；提供对应源码时一并保留原文件、生成副本、该脚本、`firmware/include/http_receive.h` 和 `firmware/platformio.ini`。
+
 ## 先按实际交付内容判断
 
 | 交付内容 | 要做什么 |
