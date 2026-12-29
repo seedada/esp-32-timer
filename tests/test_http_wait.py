@@ -51,6 +51,17 @@ constexpr bool samples() {
   return c.wait(5000901)==5000001 && c.occupied(5000901)==5000001;
 }
 static_assert(samples(), "wait, timeout, drip, wrap, reuse");
+constexpr bool slowOta(unsigned bytes, unsigned end) {
+  Deadline d(0);
+  d.otaBody(bytes);
+  if (d.expired(4499) || !d.expired(4500)) return false;
+  for (unsigned t=4000; t<end; t+=4000) {
+    if (d.expired(t)) return false;
+    d.progress(t);
+  }
+  return !d.expired(end-1) && d.expired(end);
+}
+static_assert(slowOta(768,13000) && slowOta(16640,24000), "bounded OTA body");
 ''')
 # 检查实际链接的副本，防止升级 SDK 后编译绕过适配。尾行缺失时即使已经收到 END 也不能提交。
 build = root / 'firmware/.pio/build/esp32dev_16mb'
@@ -60,6 +71,7 @@ assert 'libWebServer.a(ClockParsing.cpp.o)' in link and 'libWebServer.a(Parsing.
 assert 'client.readStringUntil' not in parser and 'while(!client.available()' not in parser
 assert 'return clock_http::readByte(client, receiveDeadline, receiveClock);' in parser
 assert parser.count('receiveDeadline = clock_http::Deadline(millis());') == 1
+assert parser.count('if (_currentUri == "/api/ota/chunk") receiveDeadline.otaBody(_clientContentLength);') == 1
 assert 'if (!_parseForm(client, boundaryStr, _clientContentLength)) {\n        return false;' in parser
 tail = parser.split('status = UPLOAD_FILE_END;', 1)[1].split('if (line == "--")', 1)[0]
 assert tail.count('return _currentUpload ? _parseFormUploadAborted() : false;') == 2

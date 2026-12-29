@@ -40,5 +40,5 @@ size_t kFontClock80Size() { return 24034U; }
 const uint8_t* kFontSub40() { return kFontSub40_start; }
 size_t kFontSub40Size() { return 6641U; }
 const uint8_t* kFontUiZh() { return kFontUiZh_start; }
-size_t kFontUiZhSize() { return 164823U; }
+size_t kFontUiZhSize() { return 479382U; }
 }  // namespace ui

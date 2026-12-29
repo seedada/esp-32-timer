@@ -12,10 +12,15 @@ namespace clock_http {
 // now 为 millis()。每次成功读取后 progress(now)，只重置空闲时间，
 // 不能让每秒一个字节的连接一直占住主循环。无符号差值允许跨过计时回绕。
 struct Deadline {
-  uint32_t start, last;
+  uint32_t start, last, idle = 1500, total = 10000;
   explicit constexpr Deadline(uint32_t now) : start(now), last(now) {}
+  // bytes 含表单边界，如 otaBody(768)。只延长升级正文，不重置请求起点，避免慢连接长期阻塞主循环。
+  CLOCK_CONSTEXPR14 void otaBody(uint32_t bytes) {
+    idle = 4500;
+    total = bytes > 12288 ? 24000 : 12000 + ((bytes + 1023) / 1024) * 1000;
+  }
   constexpr bool expired(uint32_t now) const {
-    return now - last >= 1500u || now - start >= 10000u;
+    return now - last >= idle || now - start >= total;
   }
   CLOCK_CONSTEXPR14 void progress(uint32_t now) { last = now; }
 };

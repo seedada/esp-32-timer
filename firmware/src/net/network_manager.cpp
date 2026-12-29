@@ -119,6 +119,8 @@ void NetworkManager::queueConnection(uint8_t index) {
 void NetworkManager::startAttempt(uint32_t now) {
   attemptAtMs_ = now;
   WiFi.mode(apActive_ ? WIFI_AP_STA : WIFI_STA);
+  // 常供电时钟以接收延迟优先，重连切回 STA 时也不等待下一次省电唤醒。
+  WiFi.setSleep(false);
   WiFi.disconnect(false);
   const auto& entry = profiles_.entries[target_];
   WiFi.begin(entry.ssid, entry.password);

@@ -18,11 +18,12 @@ enum class ChunkAction { Reject, Write, Ack };
 
 /** written 为设备已接收字节，offset、length 为本片范围，total 为镜像大小。
  * 例如首片应答丢失后重发 offset=0，只返回 16384 的确认位置，不再写 Flash。
- * 先验证偏移再做减法，防止越界参数回绕；仅最后一片允许不足 16 KiB。
+ * 变速时偏移只能按最小单位对齐；只有尾片允许非整档长度。
  */
 constexpr ChunkAction chunkAction(uint32_t written, uint32_t offset, uint32_t length, uint32_t total) {
-  return offset >= total || offset % kChunkBytes || written > total ||
-         length != (total - offset < kChunkBytes ? total - offset : kChunkBytes)
+  return offset >= total || offset % 512 || written > total || !length ||
+         length > kChunkBytes || length > total - offset ||
+         (length != total - offset && (length < 512 || (length & (length - 1))))
              ? ChunkAction::Reject
              : offset == written ? ChunkAction::Write
              : offset + length == written ? ChunkAction::Ack : ChunkAction::Reject;

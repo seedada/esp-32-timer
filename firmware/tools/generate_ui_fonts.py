@@ -57,6 +57,10 @@ REQUIRED_UI_CHARS = (
     '香港澳门台北新北桃园台中台南高雄'
     '无'
 )
+# 天气接口返回的行政区名不在屏幕源码中，单扫字符串字面量会漏掉县区用字。
+REQUIRED_UI_CHARS += (Path(__file__).resolve().parents[1] / 'generated_fonts/place_chars.txt').read_text(
+    encoding='utf-8'
+).strip()
 
 
 def parse_and_validate_vlw(data: bytes, label: str) -> tuple[list[int], list[tuple[tuple[int, ...], bytes]], bytes]:

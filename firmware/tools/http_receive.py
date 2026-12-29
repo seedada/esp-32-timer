@@ -55,6 +55,12 @@ def bounded_parser(source):
     source = source.replace('    if (!isForm && _currentHandler', '''    if (!isForm && _currentUri == "/api/ota/chunk") return false;
     if (!isForm && _currentHandler''')
 
+    # 只在请求头和 multipart 类型已解析后放宽正文等待，普通表单不受影响。
+    form = 'if (!_parseForm(client, boundaryStr, _clientContentLength)) {'
+    if source.count(form) != 1:
+        raise RuntimeError('未找到唯一的 multipart 入口')
+    source = source.replace(form, 'if (_currentUri == "/api/ota/chunk") receiveDeadline.otaBody(_clientContentLength);\n      ' + form)
+
     def line_read(match):
         # 文件对象建立之前不能调用 SDK 的 _parseFormUploadAborted，它直接解引用 _currentUpload。
         declaration, name, delimiter = match.groups()

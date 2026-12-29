@@ -632,6 +632,7 @@ async function refreshSystemInfoOnly() {
       await loadDashboard();
     } else {
       systemInfo.value = (await loadSystemInfo()).data;
+      if (!offline.value && (!networkStatus.value || !weatherData.value)) await loadMissingSettings();
     }
     const recovered = offline.value;
     missedPolls.value = 0;
@@ -640,13 +641,8 @@ async function refreshSystemInfoOnly() {
     errorMessage.value = '';
     // 重连后只更新设备快照，不再执行初始化填表。保存或天气轮询已更新的数据优先。
     if (recovered && !otaUploading) {
-      const net = networkStatus.value, weather = weatherData.value;
-      void loadNetworkStatus().then(data => {
-        if (!busy.value && net === networkStatus.value) networkStatus.value = data;
-      }).catch(() => {});
-      if (!weatherPollLeft) void loadWeatherConfig().then(data => {
-        if (!busy.value && weather === weatherData.value) weatherData.value = data;
-      }).catch(() => {});
+      await loadMissingSettings(true);
+      if (otaUploading) return;
       void refreshAlarm();
       void refreshOtaOnly();
     }
@@ -666,19 +662,50 @@ async function loadDashboard() {
   // 先确认设备可达，避免一次断线留下三项无效的排队请求。
   const infoRes = await loadSystemInfo();
   const uiRes = await loadUiConfig();
-  const netRes = await loadNetworkStatus();
-  const wxRes = await loadWeatherConfig();
   savedConfig.value = { ...uiRes.data.config };
   draftConfig.value = { ...uiRes.data.config };
   runtime.value = uiRes.data.runtime;
-  networkStatus.value = netRes;
-  weatherData.value = wxRes;
   isMock.value = infoRes.isMock || uiRes.isMock;
   systemInfo.value = infoRes.data;
-  otaStatus.value = await loadOtaStatus(isMock.value).catch(() => null);
+  await loadMissingSettings();
+  if (!otaUploading) await refreshOtaOnly();
   await refreshAlarm();
-  if (!isMock.value && netRes.connected && (wxRes.state.loading || !wxRes.state.valid)) {
-    startWeatherPoll(wxRes.state.updatedEpoch, wxRes.state.lastError);
+}
+
+const networkError = ref('');
+const weatherError = ref('');
+const settingsMessage = computed(() => {
+  const error = activeTab.value === 'network' && !networkStatus.value ? networkError.value
+    : activeTab.value === 'weather' && !weatherData.value ? weatherError.value : null;
+  return error === null ? '' : error ? `${error}，正在自动重试…` : '正在读取设备配置…';
+});
+
+// 仅整机重连时调用 loadMissingSettings(true) 刷新已有快照。普通轮询只补缺项，迟到的响应不能覆盖保存结果。
+async function loadMissingSettings(reconnected = false) {
+  const net = networkStatus.value, weather = weatherData.value;
+  if ((!net || reconnected) && !otaUploading) {
+    try {
+      const data = await loadNetworkStatus();
+      if (!busy.value && net === networkStatus.value) networkStatus.value = data;
+      networkError.value = '';
+    } catch (err) {
+      networkError.value = err instanceof Error ? err.message : '网络状态读取失败';
+    }
+  }
+  if (otaUploading || weatherPollLeft) return;
+  if (!weather || reconnected) {
+    try {
+      const data = await loadWeatherConfig();
+      if (!busy.value && weather === weatherData.value && !weatherPollLeft) weatherData.value = data;
+      weatherError.value = '';
+    } catch (err) {
+      weatherError.value = err instanceof Error ? err.message : '天气配置读取失败';
+    }
+  }
+  // 网络可能比天气晚一轮恢复，即使本轮没请求天气也要检查已有快照。
+  const state = weatherData.value?.state;
+  if (!weatherPollLeft && networkStatus.value?.connected && state && (state.loading || !state.valid)) {
+    startWeatherPoll(state.updatedEpoch, state.lastError);
   }
 }
 
@@ -797,6 +824,9 @@ onUnmounted(() => {
       @preview-device="handleDevicePreview"
     />
 
+    <div v-else-if="settingsMessage" role="status" class="error-box">
+      {{ settingsMessage }}
+    </div>
     <NetworkWeatherView
       v-else-if="activeTab === 'network' || activeTab === 'weather'"
       :weather-tab="activeTab === 'weather'"

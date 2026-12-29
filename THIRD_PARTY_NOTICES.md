@@ -15,6 +15,8 @@
 | ILI9486 初始化 | Copyright (c) 2020 lovyan03；[Panel_ILI9486 6b09d5c3](https://github.com/lovyan03/LovyanGFX/blob/6b09d5c3bec906ad1b4b736ef5bb0060f097cdf9/src/lgfx/v1/panel/Panel_ILI948x.hpp)，适配 TFT_eSPI 命令格式，增设并口 RGB565；当前横屏初始化将 B6 第二参数由 `0x22` 调整为 `0x02` | [FreeBSD 及上游声明](firmware/licenses/LovyanGFX.txt)；保留署名、条件和免责条款 |
 | 天气源信任根 | Mozilla 根库经 certifi 2026.11.20，提取 5 张 PEM 并转换为 C++ 头；不是对单张证书另行主张版权 | [certifi 声明](licenses/certifi.txt)、[MPL 2.0](licenses/MPL-2.0.txt)；按覆盖文件提供[生成头](firmware/include/net/weather_root_cas_generated.h)及[转换脚本](firmware/tools/generate_root_cas.py) |
 
+地名用字清单 `firmware/generated_fonts/place_chars.txt` 取自 [province-city-china 9.0.0](https://www.npmjs.com/package/province-city-china/v/9.0.0) 的省、市、区县及港澳表与 [@vant/area-data 2.2.0](https://www.npmjs.com/package/@vant/area-data/v/2.2.0) 的三级区划名称（含台湾），只保留去重排序后的字符，不嵌入区划表或包代码。新增位图仍取自上表的 Noto Sans SC。
+
 两套衍生字库继续按 OFL 分发，不单卖字体，不使用受保留的主字体名。源码和固件都应随附两份 OFL。对证书集合及其覆盖部分保留 MPL 通知，告知接收者可在同版本源码包上述路径取得可修改形式，按 MPL 2.0 提供，不把 MPL 扩展至无关文件。[requirements.txt](requirements.txt) 已锁定 `certifi==2026.11.20`。升级时须重新生成证书头，复核所选根证书、来源版本及许可声明。
 
 ## 固件和内嵌网页

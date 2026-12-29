@@ -27,10 +27,12 @@ function setup(file, bindings, names) {
 // 每个用例单独挂载，避免上一轮的配置、失败次数或未完成请求影响下一轮。
 async function dashboard(initFails, services = {}) {
   let mount, tick, down = false, uptime = 80;
-  const writes = [];
+  const writes = [], timers = new Map();
+  let timerId = 0;
   const app = setup('App.vue', {
     watch, onMounted: fn => mount = fn, onUnmounted: () => {}, document:{hidden:false,addEventListener(){}},
-    window:{setInterval: fn => {tick = fn; return 1}}, otaUploading:false,
+    window:{setInterval: fn => {tick = fn; return 1},
+      setTimeout(fn,ms){timers.set(++timerId,{fn,ms});return timerId}, clearTimeout:id=>timers.delete(id)}, otaUploading:false,
     DEFAULT_UI_CONFIG:{brightness:50}, shouldUseScenarioToolbar:()=>false,
     loadSystemInfo: async () => {
       if (down) throw Error('断线');
@@ -45,9 +47,9 @@ async function dashboard(initFails, services = {}) {
     saveUiConfig:async config=>{writes.push(config);return {data:{config,runtime:{}}}},
     sendUiPreview:async()=>{writes.push('preview');return {data:{runtime:{}}}},
     ...services,
-  }, 'activeTab,alarmConfig,handleSaveAlarm,handleQuickMode,handleSaveConfig,handleDevicePreview,systemInfo,errorMessage,liveUptimeOffset,offline:typeof offline === "undefined" ? null : offline');
+  }, 'weatherData,networkStatus,settingsMessage,activeTab,alarmConfig,handleSaveAlarm,handleQuickMode,handleSaveConfig,handleDevicePreview,systemInfo,errorMessage,liveUptimeOffset,offline:typeof offline === "undefined" ? null : offline');
   await mount();
-  return {app,writes, fail:()=>down=true, recover:()=>{down=initFails=false;uptime=100},
+  return {app,writes,timers, fail:()=>down=true, recover:()=>{down=initFails=false;uptime=100},
     async poll(){for(let i=0;i<3;i++) tick(); await new Promise(setImmediate)}};
 }
 
@@ -98,6 +100,34 @@ await check('系统未响应不继续排队加载配置，恢复后同步网络�
   assert.equal(d.app.offline.value,true);
   up=true; await d.poll(); await d.poll();
   assert.deepEqual([network,weather,ui],[2,2,1]);
+});
+// reconnect 为真时同时模拟系统连续两次超时，覆盖整机重连和单接口恢复两条路径。
+for (const reconnect of [false,true]) await check(`网络恢复后只启动一次天气轮询，整机离线=${reconnect}`,async()=>{
+  let up=false, ready=false;
+  const d=await dashboard(false,{
+    loadNetworkStatus:async()=>{if(!up)throw Error('网络超时');return {connected:true}},
+    loadWeatherConfig:async()=>({state:{valid:ready,loading:!ready,updatedEpoch:ready?2:1,lastError:''}}),
+  });
+  assert.equal(d.timers.size,0);
+  if(reconnect){d.fail();await d.poll();await d.poll();d.recover()}
+  up=true;await d.poll();await d.poll();
+  assert.equal(d.timers.size,1);
+  const [id,timer]=[...d.timers][0];d.timers.delete(id);
+  ready=true;await timer.fn();
+  assert.equal(d.app.weatherData.value.state.updatedEpoch,2);
+});
+await check('配置分别报错，恢复后仅重试缺项并清除错误',async()=>{
+  let net=0, wx=0;
+  const d=await dashboard(false,{
+    loadNetworkStatus:async()=>{if(++net<3)throw Error('网络超时');return {connected:true}},
+    loadWeatherConfig:async()=>{if(++wx<4)throw Error('天气超时');return {state:{valid:true}}},
+  });
+  await d.poll();assert.equal(d.app.offline.value,false);
+  d.app.activeTab.value='network';assert.match(d.app.settingsMessage.value,/网络超时.*重试/);
+  await d.poll();assert.equal(d.app.settingsMessage.value,'');
+  d.app.activeTab.value='weather';assert.match(d.app.settingsMessage.value,/天气超时.*重试/);
+  await d.poll();assert.equal(d.app.settingsMessage.value,'');
+  assert.deepEqual([net,wx],[3,4]);assert.ok(d.app.weatherData.value.state.valid);
 });
 await check('预览与实体屏单精度舍入一致，原始气压不变',async()=>{
   for(const [p,expected] of [[101.35,'101.4'],[101.8499985,'101.9'],[101.3499,'101.3'],[101.42,'101.4'],[100,'100.0']]) {

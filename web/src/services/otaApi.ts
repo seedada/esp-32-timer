@@ -77,9 +77,9 @@ const chunkSize = 16384;
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /** path 如 resume?session=abc；仅 chunk 带 body。无回执时返回空值，由调用方按阶段决定能否重试。 */
-async function otaPost(path: string, body?: FormData, lastStartAttempt = false) {
+async function otaPost(path: string, body?: FormData, lastStartAttempt = false, timeout = 12000) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const res = await fetch(`/api/ota/${path}`, { method: 'POST', body, signal: controller.signal }).catch(() => null);
     // start 最后一次仍忙时保留设备给出的具体原因，不能声称已有断点。
@@ -118,8 +118,11 @@ export async function uploadOtaFirmware(
     let offset = 0;
     let session = '';
     let retry = 0;
+    let adaptive = false;
+    let block = chunkSize;
     while (offset < size) {
-      const end = Math.min(offset + chunkSize, size);
+      const started = performance.now();
+      const end = Math.min(offset + block, size);
       let reply;
       if (!session) {
         reply = await otaPost(`start?size=${size}&md5=${md5Hex}`, undefined, retry === 5);
@@ -127,7 +130,9 @@ export async function uploadOtaFirmware(
       } else {
         const body = new FormData();
         body.append('firmware', file.slice(offset, end), 'firmware.bin');
-        reply = await otaPost(`chunk?session=${session}&offset=${offset}`, body);
+        // 为 multipart 边界、排队和 Flash 回执留出余量，浏览器不能先于设备放弃。
+        const timeout = adaptive ? Math.min(30000, 18000 + Math.ceil(block / 1024) * 1000 + retry * 1500) : 12000;
+        reply = await otaPost(`chunk?session=${session}&offset=${offset}`, body, false, timeout);
       }
       // 写入后掉线也会丢回执。仅查询原会话，不能在设备重启后悄悄开启新会话。
       const uncertain = !reply;
@@ -136,17 +141,34 @@ export async function uploadOtaFirmware(
         onProgress(offset, ++retry);
         await wait(250 * 2 ** (retry - 1));
         if (!session) break;
-        reply = await otaPost(`resume?session=${session}`);
+        // 连续离线时只查原会话，不耗尽数据重发次数。留出 30 秒处理最后的应答。
+        do {
+          reply = await otaPost(`resume?session=${session}`);
+          if (reply || !adaptive) break;
+          if (performance.now() - started >= 150000) throw new Error('连接未恢复，请重选同一固件');
+          await wait(3000);
+        } while (!reply);
       }
       if (!reply) continue;
       const { writtenBytes, session: id } = reply;
       if (typeof id !== 'string' || !id || (session && encodeURIComponent(id) !== session)) {
         throw new Error('升级会话无效');
       }
-      if (session && uncertain && writtenBytes === offset) continue;
+      if (!session) adaptive = reply.adaptive === true;
+      if (session && uncertain && writtenBytes === offset) {
+        if (adaptive) block = Math.max(512, block / 2);
+        continue;
+      }
       if (session ? writtenBytes !== end : !Number.isInteger(writtenBytes) || writtenBytes < 0 ||
-          writtenBytes > size || (writtenBytes !== size && writtenBytes % chunkSize !== 0)) {
+          writtenBytes > size || (writtenBytes !== size && writtenBytes % (adaptive ? 512 : chunkSize) !== 0)) {
         throw new Error('固件偏移无效');
+      }
+      // 先发最小片探速；快慢阈值分开，避免正常波动导致每片都换档。
+      if (adaptive) {
+        const ms = performance.now() - started;
+        if (!session) block = 512;
+        else if (uncertain || ms > 3500) block = Math.max(512, block / 2);
+        else if (ms < 1100) block = Math.min(chunkSize, block * 2);
       }
       session = encodeURIComponent(id);
       offset = writtenBytes;

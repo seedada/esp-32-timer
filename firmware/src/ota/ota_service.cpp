@@ -170,6 +170,8 @@ void OtaService::reply(WebServer& server, int code, const char* error) {
   doc["ok"] = code == 200;
   if (error) doc["error"] = error;
   else {
+    // 旧固件没有此标记，新页面连接它时仍须按固定 16 KiB 发送。
+    doc["adaptive"] = true;
     doc["session"] = session_;
     doc["writtenBytes"] = writtenBytes_;
     doc["rebooting"] = rebootPending_;

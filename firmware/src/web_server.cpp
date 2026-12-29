@@ -140,13 +140,15 @@ void ClockWebServer::sendEmbeddedAsset(const char* route) {
     server_.send(404, "text/plain; charset=utf-8", "Asset not found");
     return;
   }
+  // 只有带内容哈希的 Vite 资源可跳过协商，入口仍要及时发现升级后的文件名。
+  server_.sendHeader("ETag", asset->etag);
+  server_.sendHeader("Cache-Control", strncmp(route, "/assets/", 8) == 0
+      ? "private, max-age=31536000, immutable" : "no-cache");
   if (server_.header("If-None-Match") == asset->etag) {
     server_.send(304);
     return;
   }
   server_.sendHeader("Content-Encoding", "gzip");
-  server_.sendHeader("ETag", asset->etag);
-  server_.sendHeader("Cache-Control", "no-cache");
   server_.send_P(200,
                  asset->mimeType,
                  reinterpret_cast<const char*>(asset->gzipData),

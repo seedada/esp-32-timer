@@ -26,6 +26,11 @@ def test_ota_logic_cpp_syntax() -> None:
         # 直接编译生产分片决策，丢失应答时只能确认，不能向备用槽重复追加。
         'using namespace ota;',
         'static_assert(chunkAction(0, 0, 16384, 65537) == ChunkAction::Write, "first");',
+        'static_assert(chunkAction(512, 512, 1024, 65537) == ChunkAction::Write, "grow");',
+        'static_assert(chunkAction(1536, 1536, 512, 65537) == ChunkAction::Write, "shrink");',
+        'static_assert(chunkAction(1536, 512, 1024, 65537) == ChunkAction::Ack, "resume");',
+        'static_assert(chunkAction(0, 0, 1536, 65537) == ChunkAction::Reject, "invalid size");',
+        'static_assert(chunkAction(0, 0, 32768, 65537) == ChunkAction::Reject, "oversized");',
         'static_assert(chunkAction(16384, 0, 16384, 65537) == ChunkAction::Ack, "lost ack");',
         'static_assert(chunkAction(16384, 32768, 16384, 65537) == ChunkAction::Reject, "gap");',
         'static_assert(chunkAction(16384, 1, 16384, 65537) == ChunkAction::Reject, "overlap");',
@@ -106,6 +111,7 @@ def main() -> None:
     test_js_md5_vectors()
     # 在内存中模拟设备收片和应答丢失，不向局域网发送任何升级请求。
     subprocess.run(['node', 'tests/ota_upload.cjs'], cwd=ROOT, check=True)
+    subprocess.run(['node', 'tests/ota_weak.cjs'], cwd=ROOT, check=True)
     print('PASS: OTA chunk boundaries, resume, safety invariants and JS MD5 tests')
 
 
