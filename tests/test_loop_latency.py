@@ -33,18 +33,18 @@ class LoopLatency(unittest.TestCase):
         self.assertIn('delay(1);', main.split('uiManager.tick();')[-1])
 
     def test_no_daily_log_read_on_config_or_probe(self):
-        """配置和自检不改当天 CSV，不应该再次打开它。"""
+        """配置和自检不改当天二进制日志，不应该再次打开它。"""
         actions = HISTORY.split('bool HistoryService::updateConfig(', 1)[1].split('void HistoryService::tick()', 1)[0]
         self.assertNotIn('refreshCurrentLogMeta();', actions)
         self.assertIn('tfCard.runWriteProbe(', actions)
         tick = HISTORY.split('void HistoryService::tick()', 1)[1].split('bool HistoryService::appendSampleToTf', 1)[0]
-        self.assertRegex(tick, r'if \(strcmp\(expectedPath, currentLogPath_\) != 0\) \{\s*refreshCurrentLogMeta\(\);')
+        self.assertRegex(tick, r'if \(strcmp\(expectedPath, state_.currentLogPath\) != 0\) \{\s*refreshCurrentLogMeta\(\);')
 
     def test_daily_log_metadata_uses_one_read_only_open(self):
         """避免软件 SPI 先查存在性再重新打开同一文件。"""
         meta = HISTORY.split('void HistoryService::refreshCurrentLogMeta()', 1)[1].split('HistoryStatus HistoryService::status', 1)[0]
         self.assertNotIn('tfCard.exists(', meta)
-        self.assertEqual(meta.count('tfCard.open(currentLogPath_, FILE_READ)'), 1)
+        self.assertEqual(meta.count('tfCard.open(state_.currentLogPath, FILE_READ)'), 1)
         self.assertIn('ScopedReadLock', meta)
 
 

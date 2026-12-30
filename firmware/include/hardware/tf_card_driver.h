@@ -5,7 +5,7 @@
 
 /**
  * 功能：保存 TF 卡启动挂载与受控写入门禁的分层诊断快照。
- * 参数：readOnly 默认为 true；仅在 /clock_v2/ 受控写入窗口内临时解锁 diskWrite。
+ * 参数：readOnly 默认为 true；仅在 /hist3/ 受控写入窗口内临时解锁 diskWrite。
  * 用法：const TfCardDiagnostic& d = tfCard.diagnostic();
  */
 struct TfCardDiagnostic {
@@ -59,9 +59,9 @@ struct TfCardDiagnostic {
 
 /**
  * 功能：将软件 SPI（GPIO 14/15/16/13）TF 卡挂载为 Arduino fs::FS；
- *       默认强制只读（RES_WRPRT）且严禁自动格式化，仅允许通过 ScopedWriteUnlock 临时写 /clock_v2/。
+ *       默认强制只读（RES_WRPRT）且严禁自动格式化，仅允许通过 ScopedWriteUnlock 临时写 /hist3/。
  * 参数：引脚固定来自 board_pins.h，避免与屏幕 D0(GPIO12) 冲突。
- * 用法：TfCardDriver::ScopedReadLock lock(tfCard); if (lock.locked()) { File f = tfCard.open("/t.csv", FILE_READ); }
+ * 用法：TfCardDriver::ScopedReadLock lock(tfCard); if (lock.locked()) { File f = tfCard.open("/hist3/probe.tmp", FILE_READ); }
  */
 class TfCardDriver : public fs::FS {
  public:
@@ -100,6 +100,9 @@ class TfCardDriver : public fs::FS {
   };
 
   TfCardDriver();
+  // 仅持有读写锁时用来构造 FatFs 文件名，例如 snprintf(path, n, "%c:/hist3", tfCard.volume());
+  char volume() const;
+  uint32_t generation() const { return mountGeneration_ * 2 + diagnostic().mounted; }
   bool begin();
   void end();
 
@@ -118,6 +121,7 @@ class TfCardDriver : public fs::FS {
   String errorSummary() const;
 
  private:
+  uint32_t mountGeneration_ = 0;
   bool enterWriteWindow();
   void leaveWriteWindow();
 };

@@ -4,7 +4,8 @@ const { compile } = require('./vue_fixture.cjs');
 
 /** fetch 只接收脚本内的模拟应答，例如 node --test tests/device_requests.cjs，不读取设备。 */
 function services(fetch) {
-  const deps = { './deviceApi': { isPreviewQueryEnabled: () => false }, '../utils/csvParser': {} };
+  const deps = { './deviceApi': { isPreviewQueryEnabled: () => false } };
+  deps['../utils/historyCodec'] = compile('utils/historyCodec.ts');
   deps['./deviceRequest.ts'] = compile('services/deviceRequest.ts', {}, { fetch });
   return { ...compile('services/historyApi.ts', deps, { fetch }), ...compile('services/alarmApi.ts', deps, { fetch }) };
 }
@@ -21,7 +22,7 @@ test('卡住的请求超时释放队列，已取消的历史查询不能再发�
   });
   const stopped = new AbortController();
   const slow = deviceRequest('/api/system/info');
-  const canceled = deviceRequest('/api/history/ram', {signal: stopped.signal});
+  const canceled = deviceRequest('/api/history/range?begin=20240101&end=20240101', {signal: stopped.signal});
   stopped.abort();
   const recovered = deviceRequest('/api/history/status');
   await Promise.all([assert.rejects(slow, /暂未响应/), assert.rejects(canceled, {name:'AbortError'}), recovered]);

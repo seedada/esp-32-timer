@@ -20,11 +20,11 @@ const range = computed(() => {
 });
 function x(t:number) {
   const a = times.value;
-  return a.length < 2 ? 500 : 5+990*(t-a[0])/(a[a.length-1]-a[0]);
+  return a[0] === a.at(-1) ? 500 : 5+990*(t-a[0])/(a[a.length-1]-a[0]);
 }
 function y(v:number) { return 150*(range.value[1]-v)/(range.value[1]-range.value[0]); }
 function fmt(v:number|null) { return v == null ? '—' : v.toFixed(props.unit === 'kPa' ? 2 : 1); }
-function label(t:number) { return new Date(t).toISOString().slice(5,16).replace('T',' '); }
+function label(t:number) { return new Date(t).toISOString().slice(5,19).replace('T',' '); }
 // 单独的样本也要可见，零长度圆头线段不用为每个点创建 DOM 节点。
 const paths = computed(() => lines.value.map(s => {
   let last = -Infinity;
@@ -68,7 +68,7 @@ function locate(e:PointerEvent) {
           <path v-for="(d,i) in paths" :key="i" :d="d" :stroke="lines[i].color" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
           <path v-if="cursor>=0" :d="`M${x(times[cursor])} 0v150`" stroke="#ffffffaa" vector-effect="non-scaling-stroke"/>
         </svg>
-        <div class="ticks"><span v-for="f in (times.length===1?[0]:[0,.5,1])" :key="f">{{ label(times[0]+(times[times.length-1]-times[0])*f) }}</span></div>
+        <div class="ticks"><span v-for="f in (times[0]===times.at(-1)?[0]:[0,.5,1])" :key="f">{{ label(times[0]+(times[times.length-1]-times[0])*f) }}</span></div>
       </div>
     </template>
   </article>

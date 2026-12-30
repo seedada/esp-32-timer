@@ -8,7 +8,7 @@ def test_trend():
     subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e', '''
 import { trend } from './src/utils/trend.ts';
 import assert from 'node:assert/strict';
-const samples = [0, 10, null, 50].map((indoorHum,i)=>({time:`2026-01-01 0${i===3?2:0}:${i}0:00`, indoorHum}));
+const samples = [0, 10, null, 50].map((indoorHum,i)=>({time:Date.UTC(2025,11,31,16+(i===3?2:0),i*10), indoorHum}));
 const s = trend(samples,'indoorHum',3600000);
 assert.deepEqual([s.min,s.max,s.avg],[0,50,20]);
 assert.deepEqual(s.points.map(p=>p[1]),[5,50]);

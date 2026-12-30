@@ -1,5 +1,5 @@
 /** Arduino WebServer 一次只服务一个连接。等正文也收完再放行，避免慢分片和状态轮询抢连接。
- * path 是设备相对路径，init.signal 用于切页取消，例如 deviceRequest('/api/history/ram', { signal })。
+ * path 是设备相对路径，init.signal 用于切页取消，例如 deviceRequest('/api/history/range?begin=20240101&end=20240101', { signal })。
  * OTA 分片自行确认偏移，不由这里重发；城市搜索也不占用设备连接。
  */
 let tail = Promise.resolve();

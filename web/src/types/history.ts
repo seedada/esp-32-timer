@@ -1,8 +1,7 @@
-/**
- * 功能：定义历史采样、TF 写入门禁与浏览器端 CSV 解析结果类型。
- */
+/** time 为 Unix 毫秒；同秒可能采样多次，表格按来源、日期和记录位置区分。 */
 export interface HistorySamplePoint {
-  time: string;
+  time: number;
+  key: string;
   indoorC: number | null;
   indoorHum: number | null;
   outdoorC: number | null;
@@ -10,36 +9,25 @@ export interface HistorySamplePoint {
   pressureKpa: number | null;
 }
 
-export interface HistoryStatus {
+export interface RangeStatus {
   writeEnabled: boolean;
   intervalSec: number;
+  writeFaulted: boolean;
+  lastWriteError: string;
+  tfMounted: boolean;
+}
+
+export interface HistoryStatus extends RangeStatus {
   probeOk: boolean;
   probeEpoch: number;
   probeMsg: string;
-  writeFaulted: boolean;
-  lastWriteError: string;
   lastWriteEpoch: number;
   ramCount: number;
-  tfMounted: boolean;
   tfReadOnly: boolean;
-  currentLogPath: string;
-  currentLogBytes: number;
-  maxFileBytes: number;
 }
 
-export type CsvFormatKind =
-  | 'v2'
-  | 'legacy_t'
-  | 'legacy_w'
-  | 'header_matched'
-  | 'heuristic'
-  | 'unrecognized';
-
-export interface ParsedHistoryCsv {
-  format: CsvFormatKind;
-  guessed: boolean;
-  headers: string[];
+export interface HistorySnapshot {
+  version: string;
+  status: RangeStatus;
   rows: HistorySamplePoint[];
-  rawPreviewLines: string[];
-  warnings: string[];
 }

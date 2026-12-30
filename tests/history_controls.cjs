@@ -196,7 +196,7 @@ test('卸载后丢失的保存响应不再触发核实', async () => {
 });
 
 test('触摸滑动后松手恢复统计；鼠标松开仍悬停，移出才恢复', async () => {
-  const rows = [20, 24].map((indoorC, i) => ({ indoorC, time: `2026-01-01 00:0${i}:00` }));
+  const rows = [20, 24].map((indoorC, i) => ({ indoorC, time: Date.UTC(2025,11,31,16,i) }));
   const view = mount('history/TrendChart', { rows, keys: ['indoorC'], title: '温度', unit: '℃', step: 0, interval: 60000 },
     { '../../utils/trend': compile('utils/trend.ts') });
   const svg = view.find('svg');
@@ -221,4 +221,19 @@ test('触摸滑动后松手恢复统计；鼠标松开仍悬停，移出才恢�
   await point('down', 'touch');
   await point('cancel', 'touch');
   assert.match(view.text(), stats);
+});
+
+test('同秒和缺测不合并，断电空档断线，分桶不改变原始极值和加权均值', () => {
+  const algo = compile('utils/trend.ts');
+  const rows = [0,10,null,50].map((indoorHum,i)=>({indoorHum,time:Date.UTC(2024,0,1,i===3?2:0)}));
+  const s = algo.trend(rows,'indoorHum',3600000);
+  assert.deepEqual([s.min,s.max,s.avg],[0,50,20]);
+  assert.deepEqual(s.points.map(p=>p[1]),[5,50]);
+  assert.equal(algo.trend(rows,'outdoorC',0).points.length,0);
+  assert.deepEqual(algo.trend(rows,'indoorHum',0).points.map(p=>p[1]),[0,10,null,50]);
+  const chart = samples => mount('history/TrendChart',{rows:samples,keys:['indoorHum'],title:'湿度',unit:'%',step:0,interval:60000},
+    {'../../utils/trend':algo}).find('path').props.d;
+  assert.doesNotMatch(chart(rows.slice(0,2)),/NaN|Infinity/);
+  assert.equal(chart([rows[0],rows[3]]).match(/M/g).length,2);
+  assert.equal(chart([rows[0],rows[2],rows[1]]).match(/M/g).length,2);
 });

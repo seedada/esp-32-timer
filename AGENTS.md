@@ -45,6 +45,7 @@ python -X utf8 scripts/flash.py --dry-run
 
 - `firmware/src/main.cpp` 负责初始化和主循环。OTA 忙时暂停闹钟、天气和历史任务，避免竞争 Flash 与堆；保留网络、OTA、网页和界面的轮询，不引入阻塞等待。
 - 接口以 `firmware/src/web_server.cpp` 为路由入口。字段、错误语义或请求方式变化时，同步核对 `web/src/services/`、`web/src/types/`、模拟数据和 `web/src/components/views/`。代理失败不能伪装成模拟成功。
+- 历史数据仅使用 `/hist3/YYYYMM/DD.bin`，不兼容旧 CSV，也不清卡。`GET /api/history/range` 按北京时间查最多 31 天，用 cursor 续读、version 增量刷新。16 字节记录协议改动须同步 `history_logic.h`、`historyCodec.ts` 和 `tests/test_history*.py`；写卡必须经过自检和受控写窗口，读卡不得修盘，释放锁后才发包。
 - 改显示布局时对照 `firmware/src/ui/clock_renderer.cpp` 和 `web/src/components/preview/ClockScreenPreview.vue`。持久化配置见 `firmware/src/ui/ui_config_store.cpp`，新增字段需兼容旧配置。
 - 配网、天气在 `firmware/src/net/`，历史、闹钟、升级分别在 `firmware/src/storage/`、`alarm/`、`ota/`，对应头文件在 `firmware/include/`。
 - 版本以 `firmware/platformio.ini` 中的 `CLOCK_V2_VERSION` 为准，同步更新 `web/package.json`。不要批量替换用于回滚预览的旧版本号。

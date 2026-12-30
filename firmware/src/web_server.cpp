@@ -50,17 +50,13 @@ void ClockWebServer::begin() {
 
   server_.on("/api/history/status", HTTP_GET, [this]() { sendHistoryStatus(); });
   server_.on("/api/history/config", HTTP_POST, [this]() { handleUpdateHistoryConfig(); });
-  server_.on("/api/history/probe", HTTP_POST, [this]() { handleHistoryProbe(); });
-  server_.on("/api/history/ram", HTTP_GET, [this]() { history_.sendRamJson(server_); });
-  server_.on("/api/history/files", HTTP_GET, [this]() { history_.sendFilesJson(server_); });
-  server_.on("/api/history/chunk", HTTP_GET, [this]() {
-    history_.sendCsvChunk(server_, server_.arg("path"), server_.arg("offset"));
+  server_.on("/api/history/probe", HTTP_POST, [this]() {
+    if (ota_.isBusy()) return server_.send(503, "application/json", "{\"error\":\"ota_busy\"}");
+    handleHistoryProbe();
   });
-  server_.on("/api/history/read", HTTP_GET, [this]() {
-    history_.sendCsvPreview(server_, server_.arg("path"), server_.arg("begin"), server_.arg("end"));
-  });
-  server_.on("/api/history/download", HTTP_GET, [this]() {
-    history_.sendCsvDownload(server_, server_.arg("path"));
+  server_.on("/api/history/range", HTTP_GET, [this]() {
+    if (ota_.isBusy()) return server_.send(503, "application/json", "{\"error\":\"ota_busy\"}");
+    history_.sendRange(server_);
   });
 
   server_.on("/api/ota/status", HTTP_GET, [this]() { sendOtaStatus(); });

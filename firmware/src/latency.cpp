@@ -11,7 +11,7 @@ const char* request;
 const char* const names[] = {"主循环", "服务间隔", "HTTP 请求", "TF 读", "TF 写", "TF 等锁", "全屏绘制", "局部绘制", "首字节等待", "连接占用"};
 
 // WebServer 在解析请求行后按注册顺序匹配，结束时会清空 URI。这里只标记类别，
-// 不接管请求；例如 /api/history/chunk 的查询参数和文件名都不会进入事件记录。
+// 不接管请求；例如 /api/history/range 的日期和游标都不会进入事件记录。
 class Observer : public RequestHandler {
   bool canHandle(HTTPMethod, String uri) override {
     if (uri == "/diag") request = "诊断";

@@ -298,6 +298,8 @@ TfCardDriver::ScopedWriteUnlock::~ScopedWriteUnlock() {
 
 TfCardDriver::TfCardDriver() : fs::FS(fs::FSImplPtr(new VFSImpl())) {}
 
+char TfCardDriver::volume() const { return char('0' + fatDrive); }
+
 bool TfCardDriver::lockIo(uint32_t timeoutMs) {
   CLOCK_TIME(Lock);
   ensureMutex();
@@ -323,7 +325,7 @@ bool TfCardDriver::enterWriteWindow() {
 void TfCardDriver::leaveWriteWindow() {
   // 重新上锁前强制同步卡内忙状态，避免 FatFs 脏扇区滞后到只读阶段才触发回写
   if (fatDrive != FF_DRV_NOT_USED) {
-    diskIoctl(fatDrive, CTRL_SYNC, nullptr);
+    if (diskIoctl(fatDrive, CTRL_SYNC, nullptr) != RES_OK) setWriteFault("TF 同步失败，请重新自检");
   }
   writeUnlocked = false;
   bootDiag.writeUnlocked = false;
@@ -404,6 +406,7 @@ bool TfCardDriver::begin() {
 
   _impl->mountpoint(kMountPath);
   isMounted = true;
+  ++mountGeneration_;
   scanRootDirectory(volume);
   Serial.printf("[TF] RO mounted files=%u sample=[%s]\n",
                 bootDiag.rootFileCount,
@@ -431,6 +434,7 @@ void TfCardDriver::end() {
   ff_diskio_unregister(fatDrive);
   fatDrive = FF_DRV_NOT_USED;
   isMounted = false;
+  bootDiag.mounted = false;
   spiBus.select(false);
   unlockIo();
 }
@@ -484,7 +488,7 @@ bool TfCardDriver::runWriteProbe(uint32_t nowEpoch, String& messageOut) {
     bool opened = enterWriteWindow();
     if (opened) {
       if (!exists(storage::kHistoryDirPath) && !mkdir(storage::kHistoryDirPath)) {
-        writeDetail = "创建 /clock_v2 目录失败";
+        writeDetail = "创建 /hist3 目录失败";
       } else {
         File f = open(storage::kHistoryProbePath, FILE_WRITE);
         if (!f) {
@@ -506,6 +510,10 @@ bool TfCardDriver::runWriteProbe(uint32_t nowEpoch, String& messageOut) {
         }
       }
       leaveWriteWindow();
+      if (bootDiag.writeFaulted) {
+        writeOk = false;
+        writeDetail = bootDiag.lastWriteError;
+      }
     } else {
       writeDetail = "无法进入临时写入窗口";
     }

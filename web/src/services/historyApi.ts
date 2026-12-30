@@ -1,7 +1,7 @@
 /** 设备历史记录与 TF 写入设置；预览不访问设备。 */
-import type { HistorySamplePoint, HistoryStatus } from '../types/history';
+import type { HistorySamplePoint, HistorySnapshot, HistoryStatus, RangeStatus } from '../types/history';
 import { deviceRequest } from './deviceRequest.ts';
-import { historyColumns } from '../utils/csvParser';
+import { check, decodeHistory } from '../utils/historyCodec';
 import { isPreviewQueryEnabled } from './deviceApi';
 
 let mockStatus: HistoryStatus = {
@@ -16,9 +16,6 @@ let mockStatus: HistoryStatus = {
   ramCount: 18,
   tfMounted: true,
   tfReadOnly: true,
-  currentLogPath: `/clock_v2/day_${new Date().toISOString().slice(0, 10).replaceAll('-', '')}.csv`,
-  currentLogBytes: 12480,
-  maxFileBytes: 1048576,
 };
 
 async function parseError(response: Response, fallback: string): Promise<Error> {
@@ -81,68 +78,20 @@ export async function runHistoryProbe(forceMock = false): Promise<HistoryStatus>
   return (await res.json()) as HistoryStatus;
 }
 
-interface LogFile {
-  rows: HistorySamplePoint[];
-  columns?: ReturnType<typeof historyColumns>;
-  offset: number;
-  missing?: boolean;
-  active?: boolean;
-}
-
-/** 每个历史页独享缓存，如 historyCache()；卸载页面后不跨设备复用记录。 */
-export function historyCache() { return new Map<string, LogFile>(); }
-
-/** path 是卡内路径，previous 为上次完整读取的结果。例：readChunks('w.csv', signal)。
- * 先收集新增行，全部分块成功后才推进字节偏移，失败或切换日期时不会污染旧记录。 */
-async function readChunks(path: string, signal: AbortSignal, previous?: LogFile): Promise<LogFile> {
-  const decoder = new TextDecoder();
-  const rows: HistorySamplePoint[] = [];
-  let columns = previous?.columns;
-  let tail = '';
-  let offset = previous?.offset ?? 0;
-  let size = offset;
-  do {
-    signal.throwIfAborted();
-    const response = await deviceRequest(`/api/history/chunk?path=${path}&offset=${offset}`, { signal, cache: 'no-store' });
-    if (response.status === 400 && previous && offset) return readChunks(path, signal);
-    if (response.status === 404 && !offset) return { rows, offset: 0, missing: true };
-    if (!response.ok) throw await parseError(response, '读取历史文件失败');
-    const next = Number(response.headers.get('X-Next-Offset') || NaN);
-    const bytes = await response.arrayBuffer();
-    signal.throwIfAborted();
-    if (next !== 0 && (!bytes.byteLength || next !== offset + bytes.byteLength)) {
-      throw new Error('历史文件分段偏移异常');
-    }
-    size += bytes.byteLength;
-    const lines = (tail + decoder.decode(bytes, { stream: next !== 0 })).split('\n');
-    tail = next ? lines.pop()! : '';
-    if (tail.length > 65536) throw Error('CSV 行过长');
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line) continue;
-      columns ??= historyColumns(path, line);
-      if (columns.format === 'unrecognized') return { rows, columns, offset: 0 };
-      const row = columns.parse(line);
-      if (row) rows.push(row);
-    }
-    offset = next;
-  } while (offset);
-  return { rows: previous ? previous.rows.concat(rows) : rows, columns, offset: size };
-}
-
 const dayMs = 86400000;
+const zone = 28800000;
 
 /** 用日期作为波动的起点，重叠查询的预览曲线应一致。例：previewDay(Date.parse('2026-01-01'))。 */
 function previewDay(day: number): HistorySamplePoint[] {
   const rows: HistorySamplePoint[] = [];
-  const elapsed = (Date.now() + 8 * 3600000 - day) / 60000;
+  const elapsed = (Date.now() + zone - day) / 60000;
   for (let minute = 0; minute < 1440 && minute <= elapsed; minute += 10) {
     const t = day / dayMs + minute / 1440;
     const heat = Math.sin((t - 0.36) * 2 * Math.PI);
     const drift = Math.sin(t * 1.3) + Math.cos(t * 27) * 0.2;
     const offline = minute >= 440 && minute < 480;
     rows.push({
-      time: new Date(day + minute * 60000).toISOString().slice(0, 19).replace('T', ' '),
+      time: day + minute * 60000 - zone, key: `${day}.${minute}`,
       indoorC: +(22 + heat + drift).toFixed(1),
       indoorHum: Math.round(54 - heat * 5 + drift * 3),
       outdoorC: offline ? null : +(17 + heat * 6 + drift * 2).toFixed(1),
@@ -153,84 +102,103 @@ function previewDay(day: number): HistorySamplePoint[] {
   return rows;
 }
 
-/**
- * begin、end 为设备日历日期（含首尾）；isMock 只生成预览，mounted 决定是否读卡。
- * 切换区间时取消旧 signal，例如 historyRange('2026-01-01', '2026-01-02', false, true, controller.signal)。
- */
-export async function historyRange(
-  begin: string, end: string, isMock: boolean, mounted: boolean, signal: AbortSignal, cache = historyCache(),
-) {
+// 同秒跨包时先排 TF 再排 RAM，不能依赖响应抵达顺序或按字符串比较条号（10 会排到 2 前）。
+function chronological(a: HistorySamplePoint, b: HistorySamplePoint) {
+  return a.time - b.time || Number(a.key.startsWith('ram.')) - Number(b.key.startsWith('ram.')) ||
+    +a.key.slice(a.key.lastIndexOf('.') + 1) - +b.key.slice(b.key.lastIndexOf('.') + 1);
+}
+
+/** begin、end 是北京时间日期（含首尾）。例如 historyRange('2024-01-01','2024-01-01',false,signal)。
+ * previous 只能来自上一次成功返回；first 只供首屏展示，不允许将中间结果作为增量基线。 */
+export async function historyRange(begin: string, end: string, mock: boolean, signal: AbortSignal,
+  previous?: HistorySnapshot, first?: (rows: HistorySamplePoint[], status: RangeStatus) => void,
+): Promise<HistorySnapshot> {
   signal.throwIfAborted();
   const start = Date.parse(begin), finish = Date.parse(end);
-  if (!(start <= finish) || new Date(start).toISOString().slice(0, 10) !== begin ||
-      new Date(finish).toISOString().slice(0, 10) !== end) throw new Error('日期范围无效');
-  const samples = new Map<string, HistorySamplePoint>();
-  function merge(row: HistorySamplePoint) {
-    const match = /^(\d{4})[-/]?(\d{1,2})[-/]?(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(row.time);
-    if (!match) return;
-    const [, year, month, day, hour, minute, second = '00'] = match;
-    const date = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
-    if (date < begin || date > end) return;
-    const time = `${date} ${hour.padStart(2, '0')}:${minute}:${second}`;
-    // 新记录先到；缺测不覆盖已有读数，0℃ 也不能当作缺测。
-    const old = samples.get(time);
-    samples.set(time, {
-      time,
-      indoorC: old?.indoorC ?? row.indoorC ?? null,
-      indoorHum: old?.indoorHum ?? row.indoorHum ?? null,
-      outdoorC: old?.outdoorC ?? row.outdoorC ?? null,
-      outdoorHum: old?.outdoorHum ?? row.outdoorHum ?? null,
-      pressureKpa: old?.pressureKpa ?? row.pressureKpa ?? null,
-    });
+  if (!(start >= 0 && start <= finish && end < '2038' && finish - start <= 30 * dayMs) || new Date(start).toISOString().slice(0, 10) !== begin ||
+      new Date(finish).toISOString().slice(0, 10) !== end) throw Error('请选择起止有序、最多 31 天的日期范围');
+  if (mock || isPreviewQueryEnabled()) {
+    const rows: HistorySamplePoint[] = [];
+    for (let day = start; day <= finish; day += dayMs) rows.push(...previewDay(day));
+    return { rows, version: '', status: { ...mockStatus } };
   }
-  const mock = isMock || isPreviewQueryEnabled();
-  if (mock || !mounted) cache.clear();
-  const failed: string[] = [], unknown: string[] = [];
-  let failure: unknown;
-  // 取消代表用户已切换日期，不能把它当作文件故障继续读卡。
-  async function source(name: string, read: () => Promise<void>) {
-    try { await read(); } catch (e) {
+  const from = begin.replaceAll('-', ''), to = end.replaceAll('-', '');
+  const prefix = `${from}.${to}.`;
+  const url = `/api/history/range?begin=${from}&end=${to}`;
+  if (!previous?.version.startsWith(prefix)) previous = undefined;
+  const dates = new Map<number, number>();
+  for (let d = start; d <= finish; d += dayMs) {
+    dates.set(+new Date(d).toISOString().slice(0, 10).replaceAll('-', ''), d / dayMs);
+  }
+
+  // 409 后必须丢弃整批记录，不能把两个快照的同一日拼在一起。
+  for (let retry = 0; ; retry++) {
+    const rows: HistorySamplePoint[] = [];
+    const lengths = new Map<number, number>();
+    let cursor: string | null = null, version = '', status!: RangeStatus;
+    let day = finish / dayMs, remaining = 65537;
+    let delta = false;
+    do {
+      const suffix: string = cursor ? `&cursor=${cursor}` : previous ? `&version=${previous.version}` : '';
+      const res = await deviceRequest(url + suffix, { signal });
       signal.throwIfAborted();
-      if (e instanceof Error && e.name === 'AbortError') throw e;
-      failure ??= e;
-      failed.push(name);
-    }
-  }
-  if (!mock) await source('内存', async () => {
-    const response = await deviceRequest('/api/history/ram', { signal });
-    if (!response.ok) throw await parseError(response, '读取内存记录失败');
-    for (const row of await response.json()) merge(row);
-  });
-  const today = new Date(Date.now()+28800000).toISOString().slice(0,10);
-  async function file(path: string, active = false) {
-    let log = cache.get(path);
-    // 昨天的日文件跨零点后再补读一次，避免漏掉上次刷新至午夜之间的记录。
-    if (!log || active || log.active) await source(path, async () => {
-      const next = await readChunks(path, signal, log);
+      if (res.status === 409 && !retry) { previous = undefined; break; }
+      if (!res.ok) throw await parseError(res, '读取历史记录失败');
+      const buffer = await res.arrayBuffer();
       signal.throwIfAborted();
-      next.active = active;
-      cache.set(path, next);
-      log = next;
-    });
-    if (log?.columns?.format === 'unrecognized') unknown.push(path);
-    else log?.rows.forEach(merge);
+      const { packet, rows: batch } = decodeHistory(buffer, dates);
+      const { mode, segments, next } = packet;
+      if (!cursor) {
+        ({ version, status } = packet);
+        check(typeof version === 'string' && version.startsWith(prefix) && version.split('.').length === 6 &&
+          version.split('.').every(v => /^(0|[1-9]\d{0,9})$/.test(v) && +v <= 4294967295));
+        check(status && Number.isSafeInteger(status.intervalSec) && status.intervalSec > 0 &&
+          typeof status.lastWriteError === 'string' && [status.tfMounted,status.writeEnabled,status.writeFaulted].every(v => typeof v === 'boolean'));
+        if (mode === 'same') {
+          check(previous?.version === version && !segments.length && next === null);
+          return { ...previous, status };
+        }
+        delta = mode === 'delta';
+        if (delta) {
+          check(previous && next === null);
+          const old = previous.version.split('.'), current = version.split('.');
+          check(old[2] === current[2] && old[3] === current[3] && old[5] === current[5] && +current[4] > +old[4]);
+          for (const row of previous.rows) if (row.key.startsWith('tf.')) {
+            const date = +row.key.slice(3, 11);
+            lengths.set(date, (lengths.get(date) ?? 0) + 1);
+            rows.push(row);
+          }
+        } else check(mode === 'full');
+      } else check(packet.version === version && mode === (delta ? 'delta' : 'full'));
+
+      // 全量按日期和条号倒着取，每段必须接上前包未读的前缀；增量则从缓存末尾顺序追加。
+      let boundary = day, pending = remaining;
+      for (const [source,date,pos,count] of segments) {
+        if (source === 'ram') { check(!cursor); continue; }
+        if (delta) {
+          check(pos === (lengths.get(date) ?? 0));
+          lengths.set(date, pos + count);
+        } else {
+          const ordinal = dates.get(date)!;
+          check(ordinal <= boundary && (pending === 65537 || (ordinal === boundary ? pos + count === pending : pending === 0)));
+          boundary = ordinal;
+          pending = pos;
+        }
+      }
+      rows.push(...batch);
+      if (next === null) {
+        check(!pending || pending === 65537);
+        return { version, status, rows: rows.sort(chronological) };
+      }
+      check(typeof next === 'string');
+      const [d, n] = next.split('.').slice(6).map(Number);
+      check(Number.isInteger(d) && Number.isInteger(n) && next === `${version}.${d}.${n}`);
+      check(d >= start / dayMs && n > 0 && n <= 65537 && (d < day || (d === day && n < remaining)));
+      check(pending && pending !== 65537 ? d === boundary && n === pending : d < boundary && n === 65537);
+      day = d;
+      remaining = n;
+      if (!cursor && !previous) first?.(rows.sort(chronological).slice(-20), status);
+      cursor = next;
+    } while (cursor);
   }
-  const months = new Set<string>();
-  for (let day = start; day <= finish && (mock || mounted); day += dayMs) {
-    if (mock) {
-      previewDay(day).forEach(merge);
-    } else {
-      const date = new Date(day).toISOString().slice(0, 10);
-      const digits = date.replaceAll('-', '');
-      await file(`clock_v2/day_${digits}.csv`, date >= today);
-      months.add(`clock_v2/log_${digits.slice(0, 6)}.csv`);
-    }
-  }
-  if (mounted && !mock) {
-    for (const path of [...months, 'w.csv', 't.csv', '2025v.csv']) await file(path);
-  }
-  signal.throwIfAborted();
-  if (failure && !samples.size && !unknown.length) throw failure;
-  const rows = [...samples.values()].sort((a, b) => a.time.localeCompare(b.time));
-  return { rows, failed, unknown };
 }
