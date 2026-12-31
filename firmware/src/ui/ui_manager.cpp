@@ -81,8 +81,15 @@ UiRuntimeState UiManager::runtime() const {
   state.previewActive = isPreviewActive(millis(), state.previewRemainingSeconds);
   state.resolvedTheme = resolveEffectiveTheme(
       config_, state.timeSynced, state.currentMinutes, state.previewActive, previewTheme_);
+  state.screenOff = isScreenOffActive(
+      config_, state.timeSynced, state.currentMinutes, state.previewActive);
   state.appliedBrightness = resolveAppliedBrightness(
-      config_, state.resolvedTheme, state.previewActive, previewHasBrightness_, previewBrightness_);
+      config_,
+      state.resolvedTheme,
+      state.previewActive,
+      previewHasBrightness_,
+      previewBrightness_,
+      state.screenOff);
   return state;
 }
 
@@ -189,12 +196,15 @@ void UiManager::tick(bool forceRedraw) {
 bool UiManager::updateConfig(const UiConfig& next) {
   UiConfig sanitized = next;
   sanitizeUiConfig(sanitized);
-  bool saved = store_.save(sanitized);
+  // NVS 持久化失败时不能改动内存配置或结束试看，保持设备状态与存储一致。
+  if (!store_.save(sanitized)) {
+    return false;
+  }
   config_ = sanitized;
   previewActive_ = false;
   previewHasBrightness_ = false;
   tick(true);
-  return saved;
+  return true;
 }
 
 void UiManager::setPreview(bool hasTheme,

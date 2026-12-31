@@ -3,22 +3,6 @@
 
 namespace ui {
 
-namespace {
-uint16_t clampMinutes(uint16_t value) {
-  return value > 1439U ? 1439U : value;
-}
-
-uint16_t clampBrightness(uint16_t value) {
-  if (value < kMinSafeBrightness) {
-    return kMinSafeBrightness;
-  }
-  if (value > kMaxSafeBrightness) {
-    return kMaxSafeBrightness;
-  }
-  return value;
-}
-}  // namespace
-
 const char* appearanceModeToString(AppearanceMode mode) {
   switch (mode) {
     case AppearanceMode::Light:
@@ -69,41 +53,6 @@ bool parseThemeKind(const char* text, ThemeKind& out) {
   return false;
 }
 
-void sanitizeUiConfig(UiConfig& cfg) {
-  cfg.lightStartMinutes = clampMinutes(cfg.lightStartMinutes);
-  cfg.darkStartMinutes = clampMinutes(cfg.darkStartMinutes);
-  cfg.dayBrightness = clampBrightness(cfg.dayBrightness);
-  cfg.nightBrightness = clampBrightness(cfg.nightBrightness);
-}
-
-ThemeKind resolveEffectiveTheme(const UiConfig& cfg,
-                                bool timeSynced,
-                                uint16_t nowMinutes,
-                                bool previewActive,
-                                ThemeKind previewTheme) {
-  if (previewActive) {
-    return previewTheme;
-  }
-  if (cfg.appearanceMode == AppearanceMode::Light) {
-    return ThemeKind::Light;
-  }
-  if (cfg.appearanceMode == AppearanceMode::Dark) {
-    return ThemeKind::Dark;
-  }
-  // 尚未校时或起止时刻相同无法划分区间时，回退至用户设定的兜底外观
-  if (!timeSynced || cfg.lightStartMinutes == cfg.darkStartMinutes) {
-    return cfg.fallbackTheme;
-  }
-  uint16_t now = clampMinutes(nowMinutes);
-  if (cfg.lightStartMinutes < cfg.darkStartMinutes) {
-    return (now >= cfg.lightStartMinutes && now < cfg.darkStartMinutes) ? ThemeKind::Light
-                                                                        : ThemeKind::Dark;
-  }
-  // 跨午夜区间（例如 22:00 切浅色、06:00 切深色）
-  return (now >= cfg.lightStartMinutes || now < cfg.darkStartMinutes) ? ThemeKind::Light
-                                                                      : ThemeKind::Dark;
-}
-
 const char* periodLabelForHour(uint8_t hour) {
   uint8_t h = hour % 24U;
   if (h < 5U) {
@@ -119,21 +68,6 @@ const char* periodLabelForHour(uint8_t hour) {
     return "下午";
   }
   return "晚上";
-}
-
-uint16_t resolveAppliedBrightness(const UiConfig& cfg,
-                                  ThemeKind effectiveTheme,
-                                  bool previewActive,
-                                  bool hasPreviewBrightness,
-                                  uint16_t previewBrightness) {
-  if (previewActive && hasPreviewBrightness) {
-    return clampBrightness(previewBrightness);
-  }
-  if (!cfg.autoBrightness) {
-    return clampBrightness(cfg.dayBrightness);
-  }
-  return effectiveTheme == ThemeKind::Light ? clampBrightness(cfg.dayBrightness)
-                                            : clampBrightness(cfg.nightBrightness);
 }
 
 }  // namespace ui

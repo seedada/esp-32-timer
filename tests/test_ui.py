@@ -33,7 +33,28 @@ def test_hidden_readings() -> None:
     assert 'if (!vm.sensorValid) return false;' in SOURCE
 
 
+def test_screen_off_rendering_and_preview_contract() -> None:
+    """确认息屏仅通过背光归零执行，保留常规渲染，且外观/总览页不把 0 占空比钳制成非零。"""
+    root = Path(__file__).resolve().parents[1]
+    ui_mgr = (root / 'firmware/src/ui/ui_manager.cpp').read_text(encoding='utf-8')
+    display_drv = (root / 'firmware/src/hardware/display_driver.cpp').read_text(encoding='utf-8')
+    appearance_view = (root / 'web/src/components/views/AppearanceView.vue').read_text(encoding='utf-8')
+    overview_view = (root / 'web/src/components/views/OverviewView.vue').read_text(encoding='utf-8')
+
+    # 背光驱动直接输出 0 占空比，UiManager::tick() 在息屏期间继续刷新画面以保证亮屏即时可见。
+    assert 'currentDuty_ = duty > CLOCK_BACKLIGHT_MAX_DUTY' in display_drv
+    assert 'ledcWrite(CLOCK_BACKLIGHT_CHANNEL, currentDuty_);' in display_drv
+    tick_body = ui_mgr.split('void UiManager::tick(', 1)[1].split('\n}', 1)[0]
+    assert 'hardware_->display().setBrightness(rt.appliedBrightness);' in tick_body
+    assert 'renderer_.render(vm, rt.resolvedTheme, forceRedraw);' in tick_body
+
+    # 外观页与总览页在息屏时替换为息屏占位，不走带亮度下限滤镜的 ClockScreenPreview。
+    assert 'v-if="screenOff"' in appearance_view and '真机试看可临时亮屏 30 秒' in appearance_view
+    assert 'v-if="screenOff"' in overview_view and '已息屏' in overview_view
+
+
 if __name__ == '__main__':
     test_weather_repaint()
     test_hidden_readings()
-    print('PASS: 天气卡局部绘制与隐藏读数源码检查')
+    test_screen_off_rendering_and_preview_contract()
+    print('PASS: 天气卡局部绘制、隐藏读数与息屏渲染契约检查')

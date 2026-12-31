@@ -30,6 +30,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
     define: {
       __FIRMWARE_VERSION__: JSON.stringify(firmwareVersion),
       __MOCK_DEVICE__: command === 'serve' && !isPreview && !target,
+      // 全站均使用 <script setup>，关闭 Options API 与生产 DevTools 裁剪内嵌体积。
+      __VUE_OPTIONS_API__: false,
+      __VUE_PROD_DEVTOOLS__: false,
     },
     server: {
       proxy: target ? { '/api': { target: target.origin, changeOrigin: true } } : undefined,

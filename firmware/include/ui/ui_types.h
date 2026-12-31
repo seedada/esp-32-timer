@@ -33,6 +33,10 @@ enum class WeatherIconId : uint8_t {
   Windy,
 };
 
+constexpr bool kDefaultScreenOffEnabled = false;
+constexpr uint16_t kDefaultScreenOffStartMinutes = 1380U;
+constexpr uint16_t kDefaultScreenOffEndMinutes = 420U;
+
 /** 功能：持久化于独立 NVS 命名空间 clock_v2_ui 的外观与时钟显示设置。 */
 struct UiConfig {
   AppearanceMode appearanceMode = AppearanceMode::Auto;
@@ -44,6 +48,9 @@ struct UiConfig {
   uint16_t nightBrightness = kDefaultNightBrightness;
   bool showSeconds = kDefaultShowSeconds;
   bool use24Hour = kDefaultUse24Hour;
+  bool screenOffEnabled = kDefaultScreenOffEnabled;
+  uint16_t screenOffStartMinutes = kDefaultScreenOffStartMinutes;
+  uint16_t screenOffEndMinutes = kDefaultScreenOffEndMinutes;
 };
 
 /** 功能：外观引擎实时解析结果，通过 GET /api/ui/config 返回给管理后台。 */
@@ -54,6 +61,7 @@ struct UiRuntimeState {
   uint16_t appliedBrightness = kDefaultDayBrightness;
   bool previewActive = false;
   uint16_t previewRemainingSeconds = 0;
+  bool screenOff = false;
 };
 
 /** 功能：未来单日天气预报视图模型。 */

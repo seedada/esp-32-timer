@@ -13,6 +13,7 @@ const props = defineProps<{
   config: UiConfig;
   runtime: UiRuntimeState | null;
   appliedBrightness: number;
+  screenOff?: boolean;
   busy: boolean;
   offline: boolean;
   demo: boolean;
@@ -91,9 +92,15 @@ const weather = computed(() => {
     </section>
     <section class="card display">
       <div class="card-head"><h2>屏幕预览</h2><span>480 × 320</span></div>
-      <ClockScreenPreview :data="previewData" :brightness-percent="brightness" />
-      <div class="card-head">屏幕亮度 <b>{{ brightness }}%</b></div>
-      <div class="level"><div :style="{ width: brightness + '%' }"></div></div>
+      <div v-if="screenOff" class="screen-off-bezel" aria-label="480×320 屏幕已息屏">
+        <div class="screen-off-panel">
+          <strong>已息屏</strong>
+          <span>定时息屏中 · 背光已关闭</span>
+        </div>
+      </div>
+      <ClockScreenPreview v-else :data="previewData" :brightness-percent="brightness" />
+      <div class="card-head">屏幕亮度 <b>{{ screenOff ? '已息屏' : `${brightness}%` }}</b></div>
+      <div class="level"><div :style="{ width: (screenOff ? 0 : brightness) + '%' }"></div></div>
       <button @click="emit('goto-appearance')">外观设置 ›</button>
     </section>
     <section class="card modes">

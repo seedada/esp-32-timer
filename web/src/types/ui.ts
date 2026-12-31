@@ -32,6 +32,9 @@ export interface UiConfig {
   nightBrightness: number;
   showSeconds: boolean;
   use24Hour: boolean;
+  screenOffEnabled: boolean;
+  screenOffStartMinutes: number;
+  screenOffEndMinutes: number;
 }
 
 export interface UiRuntimeState {
@@ -41,6 +44,7 @@ export interface UiRuntimeState {
   appliedBrightness: number;
   previewActive: boolean;
   previewRemainingSeconds: number;
+  screenOff: boolean;
 }
 
 export interface UiConfigResponse {

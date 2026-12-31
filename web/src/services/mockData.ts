@@ -87,6 +87,9 @@ export const DEFAULT_UI_CONFIG: UiConfig = {
   nightBrightness: UI_DEFAULTS.nightBrightness,
   showSeconds: UI_DEFAULTS.showSeconds,
   use24Hour: UI_DEFAULTS.use24Hour,
+  screenOffEnabled: false,
+  screenOffStartMinutes: 1380,
+  screenOffEndMinutes: 420,
 };
 
 export interface WeatherPreset {
@@ -99,147 +102,30 @@ export interface WeatherPreset {
   forecast: ForecastItem[];
 }
 
-export const WEATHER_PRESETS: WeatherPreset[] = [
-  {
-    id: 'pending',
-    label: '待接入',
-    valid: false,
-    tempC: null,
-    text: '待接入天气源',
-    subText: '暂无数据',
-    forecast: [],
-  },
-  {
-    id: 'sunny',
-    label: '晴',
-    valid: true,
-    tempC: 21,
-    text: '晴朗',
-    subText: '42% · 东南2级',
-    forecast: [
-      { dayLabel: '今天', icon: 'sunny', lowC: 12, highC: 21, valid: true },
-      { dayLabel: '明天', icon: 'partly_cloudy', lowC: 11, highC: 19, valid: true },
-      { dayLabel: '后天', icon: 'rain_light', lowC: 9, highC: 16, valid: true },
-    ],
-  },
-  {
-    id: 'clear_night',
-    label: '晴夜',
-    valid: true,
-    tempC: 13,
-    text: '晴夜',
-    subText: '55% · 微风',
-    forecast: [
-      { dayLabel: '今天', icon: 'clear_night', lowC: 10, highC: 18, valid: true },
-      { dayLabel: '明天', icon: 'sunny', lowC: 11, highC: 22, valid: true },
-      { dayLabel: '后天', icon: 'cloudy', lowC: 12, highC: 20, valid: true },
-    ],
-  },
-  {
-    id: 'partly_cloudy',
-    label: '晴转多云',
-    valid: true,
-    tempC: 18,
-    text: '晴转多云',
-    subText: '50% · 东风2级',
-    forecast: [
-      { dayLabel: '今天', icon: 'partly_cloudy', lowC: 11, highC: 18, valid: true },
-      { dayLabel: '明天', icon: 'cloudy', lowC: 10, highC: 17, valid: true },
-      { dayLabel: '后天', icon: 'sunny', lowC: 12, highC: 21, valid: true },
-    ],
-  },
-  {
-    id: 'cloudy',
-    label: '多云',
-    valid: true,
-    tempC: 16,
-    text: '多云',
-    subText: '61% · 北风2级',
-    forecast: [
-      { dayLabel: '今天', icon: 'cloudy', lowC: 11, highC: 16, valid: true },
-      { dayLabel: '明天', icon: 'overcast', lowC: 9, highC: 14, valid: true },
-      { dayLabel: '后天', icon: 'sunny', lowC: 10, highC: 18, valid: true },
-    ],
-  },
-  {
-    id: 'rain_light',
-    label: '小雨',
-    valid: true,
-    tempC: 14,
-    text: '小雨',
-    subText: '82% · 东北3级',
-    forecast: [
-      { dayLabel: '今天', icon: 'rain_light', lowC: 10, highC: 14, valid: true },
-      { dayLabel: '明天', icon: 'cloudy', lowC: 9, highC: 16, valid: true },
-      { dayLabel: '后天', icon: 'partly_cloudy', lowC: 11, highC: 19, valid: true },
-    ],
-  },
-  {
-    id: 'rain_heavy',
-    label: '大雨',
-    valid: true,
-    tempC: 12,
-    text: '大雨',
-    subText: '94% · 偏北4级',
-    forecast: [
-      { dayLabel: '今天', icon: 'rain_heavy', lowC: 9, highC: 12, valid: true },
-      { dayLabel: '明天', icon: 'rain_light', lowC: 8, highC: 13, valid: true },
-      { dayLabel: '后天', icon: 'cloudy', lowC: 9, highC: 17, valid: true },
-    ],
-  },
-  {
-    id: 'thunderstorm',
-    label: '雷阵雨',
-    valid: true,
-    tempC: 23,
-    text: '雷阵雨',
-    subText: '88% · 南风4级',
-    forecast: [
-      { dayLabel: '今天', icon: 'thunderstorm', lowC: 18, highC: 24, valid: true },
-      { dayLabel: '明天', icon: 'rain_light', lowC: 17, highC: 22, valid: true },
-      { dayLabel: '后天', icon: 'sunny', lowC: 19, highC: 27, valid: true },
-    ],
-  },
-  {
-    id: 'snow',
-    label: '小雪',
-    valid: true,
-    tempC: -2,
-    text: '小雪',
-    subText: '76% · 西北3级',
-    forecast: [
-      { dayLabel: '今天', icon: 'snow', lowC: -6, highC: -1, valid: true },
-      { dayLabel: '明天', icon: 'cloudy', lowC: -8, highC: 0, valid: true },
-      { dayLabel: '后天', icon: 'sunny', lowC: -5, highC: 2, valid: true },
-    ],
-  },
-  {
-    id: 'fog',
-    label: '雾霾',
-    valid: true,
-    tempC: 9,
-    text: '轻雾',
-    subText: '85% · 静风',
-    forecast: [
-      { dayLabel: '今天', icon: 'fog', lowC: 6, highC: 11, valid: true },
-      { dayLabel: '明天', icon: 'windy', lowC: 5, highC: 13, valid: true },
-      { dayLabel: '后天', icon: 'sunny', lowC: 7, highC: 16, valid: true },
-    ],
-  },
-  {
-    id: 'windy',
-    label: '大风',
-    valid: true,
-    tempC: 15,
-    text: '大风',
-    subText: '38% · 西北5级',
-    forecast: [
-      { dayLabel: '今天', icon: 'windy', lowC: 8, highC: 15, valid: true },
-      { dayLabel: '明天', icon: 'sunny', lowC: 9, highC: 18, valid: true },
-      { dayLabel: '后天', icon: 'partly_cloudy', lowC: 11, highC: 20, valid: true },
-    ],
-  },
+const DAYS = ['今天', '明天', '后天'] as const;
+const PRESET_ROWS: Array<[WeatherIconId, string, number | null, string, string, Array<[WeatherIconId, number, number]>]> = [
+  ['pending', '待接入', null, '待接入天气源', '暂无数据', []],
+  ['sunny', '晴', 21, '晴朗', '42% · 东南2级', [['sunny', 12, 21], ['partly_cloudy', 11, 19], ['rain_light', 9, 16]]],
+  ['clear_night', '晴夜', 13, '晴夜', '55% · 微风', [['clear_night', 10, 18], ['sunny', 11, 22], ['cloudy', 12, 20]]],
+  ['partly_cloudy', '晴转多云', 18, '晴转多云', '50% · 东风2级', [['partly_cloudy', 11, 18], ['cloudy', 10, 17], ['sunny', 12, 21]]],
+  ['cloudy', '多云', 16, '多云', '61% · 北风2级', [['cloudy', 11, 16], ['overcast', 9, 14], ['sunny', 10, 18]]],
+  ['rain_light', '小雨', 14, '小雨', '82% · 东北3级', [['rain_light', 10, 14], ['cloudy', 9, 16], ['partly_cloudy', 11, 19]]],
+  ['rain_heavy', '大雨', 12, '大雨', '94% · 偏北4级', [['rain_heavy', 9, 12], ['rain_light', 8, 13], ['cloudy', 9, 17]]],
+  ['thunderstorm', '雷阵雨', 23, '雷阵雨', '88% · 南风4级', [['thunderstorm', 18, 24], ['rain_light', 17, 22], ['sunny', 19, 27]]],
+  ['snow', '小雪', -2, '小雪', '76% · 西北3级', [['snow', -6, -1], ['cloudy', -8, 0], ['sunny', -5, 2]]],
+  ['fog', '雾霾', 9, '轻雾', '85% · 静风', [['fog', 6, 11], ['windy', 5, 13], ['sunny', 7, 16]]],
+  ['windy', '大风', 15, '大风', '38% · 西北5级', [['windy', 8, 15], ['sunny', 9, 18], ['partly_cloudy', 11, 20]]],
 ];
+
+export const WEATHER_PRESETS: WeatherPreset[] = PRESET_ROWS.map(([id, label, tempC, text, subText, fc]) => ({
+  id,
+  label,
+  valid: tempC !== null,
+  tempC,
+  text,
+  subText,
+  forecast: fc.map(([icon, lowC, highC], i) => ({ dayLabel: DAYS[i], icon, lowC, highC, valid: true })),
+}));
 
 export function getWeatherPreset(id: WeatherIconId): WeatherPreset {
   return WEATHER_PRESETS.find((p) => p.id === id) ?? WEATHER_PRESETS[0];

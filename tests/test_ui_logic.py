@@ -1,61 +1,257 @@
-"""功能：校验定时浅/深色切换、跨午夜区间、未校时兜底、亮度安全钳制与布局像素守恒。
+"""功能：校验定时浅/深色切换、每日定时息屏调度、单键存储编解码、接口契约与布局像素守恒。
 
-参数：无，使用固定时间样例，避免依赖系统时钟。
+参数：可设 PLATFORMIO_CORE_DIR 指向已有工具链目录，默认使用项目 .pio-core。
 用法：python -X utf8 tests/test_ui_logic.py
 """
 import json
+import os
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+FIRMWARE_DIR = ROOT / 'firmware'
+PIO_CORE_DIR = Path(os.environ.get('PLATFORMIO_CORE_DIR', str(ROOT / '.pio-core')))
 
 
-def resolve_theme(mode: str, light_min: int, dark_min: int, fallback: str, synced: bool, now_min: int, preview_active=False, preview_theme='dark') -> str:
-    if preview_active:
-        return preview_theme
-    if mode in ('light', 'dark'):
-        return mode
-    if not synced or light_min == dark_min:
-        return fallback
-    now = max(0, min(1439, now_min))
-    if light_min < dark_min:
-        return 'light' if light_min <= now < dark_min else 'dark'
-    return 'light' if (now >= light_min or now < dark_min) else 'dark'
+def find_xtensa_compiler() -> Path:
+    name = 'xtensa-esp32-elf-g++.exe' if os.name == 'nt' else 'xtensa-esp32-elf-g++'
+    compiler = PIO_CORE_DIR.resolve() / 'packages' / 'toolchain-xtensa-esp32' / 'bin' / name
+    assert compiler.is_file(), f'未找到 Xtensa 编译器：{compiler}'
+    return compiler
 
 
-def resolve_brightness(auto_bl: bool, day_bl: int, night_bl: int, theme: str, min_bl=40, max_bl=1023) -> int:
-    def clamp(v: int) -> int:
-        return max(min_bl, min(max_bl, v))
+def test_firmware_schedule_cpp_constexpr() -> None:
+    """用 Xtensa 交叉编译器在编译期直接执行固件真实 ui_schedule.h 调度与编解码逻辑。
 
-    if not auto_bl:
-        return clamp(day_bl)
-    return clamp(day_bl if theme == 'light' else night_bl)
+    说明：主机无原生 C++ 编译器，此处执行的是真实生产头文件的 C++14 constexpr 静态断言，
+    而非复制 Python 算法；运行期端到端行为由前端 Node 测试及完整固件构建共同覆盖。
+    """
+    compiler = find_xtensa_compiler()
+    probe = r'''
+#include "ui/ui_schedule.h"
+
+using namespace ui;
+
+// 默认值检查
+constexpr bool checkDefaults() {
+  UiConfig cfg{};
+  UiRuntimeState rt{};
+  return !cfg.screenOffEnabled &&
+         cfg.screenOffStartMinutes == 1380U &&
+         cfg.screenOffEndMinutes == 420U &&
+         !rt.screenOff;
+}
+static_assert(checkDefaults(), "UiConfig/UiRuntimeState screen-off defaults");
+
+// 共用区间判断：起点包含、终点不包含、相等为 false、跨午夜支持
+static_assert(!isInDailyWindow(1380, 420, 1379), "23:00-07:00 at 22:59");
+static_assert(isInDailyWindow(1380, 420, 1380), "23:00-07:00 at 23:00");
+static_assert(isInDailyWindow(1380, 420, 0), "23:00-07:00 at 00:00");
+static_assert(isInDailyWindow(1380, 420, 419), "23:00-07:00 at 06:59");
+static_assert(!isInDailyWindow(1380, 420, 420), "23:00-07:00 at 07:00");
+
+static_assert(!isInDailyWindow(780, 840, 779), "13:00-14:00 at 12:59");
+static_assert(isInDailyWindow(780, 840, 780), "13:00-14:00 at 13:00");
+static_assert(isInDailyWindow(780, 840, 839), "13:00-14:00 at 13:59");
+static_assert(!isInDailyWindow(780, 840, 840), "13:00-14:00 at 14:00");
+
+// 00:00 起止边界
+static_assert(!isInDailyWindow(0, 360, 1439), "00:00-06:00 at 23:59");
+static_assert(isInDailyWindow(0, 360, 0), "00:00-06:00 at 00:00");
+static_assert(isInDailyWindow(0, 360, 359), "00:00-06:00 at 05:59");
+static_assert(!isInDailyWindow(0, 360, 360), "00:00-06:00 at 06:00");
+
+static_assert(!isInDailyWindow(1320, 0, 1319), "22:00-00:00 at 21:59");
+static_assert(isInDailyWindow(1320, 0, 1320), "22:00-00:00 at 22:00");
+static_assert(isInDailyWindow(1320, 0, 1439), "22:00-00:00 at 23:59");
+static_assert(!isInDailyWindow(1320, 0, 0), "22:00-00:00 at 00:00");
+
+// 起止相等不命中
+static_assert(!isInDailyWindow(0, 0, 0), "equal 00:00");
+static_assert(!isInDailyWindow(780, 780, 780), "equal 13:00");
+
+// 息屏开关、校时、试看与亮度解析组合
+constexpr bool checkScreenOffAndBrightness() {
+  UiConfig cfg{};
+  cfg.appearanceMode = AppearanceMode::Auto;
+  cfg.lightStartMinutes = 420;
+  cfg.darkStartMinutes = 1140;
+  cfg.fallbackTheme = ThemeKind::Dark;
+  cfg.autoBrightness = true;
+  cfg.dayBrightness = 900;
+  cfg.nightBrightness = 260;
+  cfg.screenOffEnabled = true;
+  cfg.screenOffStartMinutes = 1380;
+  cfg.screenOffEndMinutes = 420;
+
+  // 未校时不息屏；校时后进入 23:00 立即息屏
+  if (isScreenOffActive(cfg, false, 1380, false)) return false;
+  if (!isScreenOffActive(cfg, true, 1380, false)) return false;
+  if (!isScreenOffActive(cfg, true, 0, false)) return false;
+  if (!isScreenOffActive(cfg, true, 419, false)) return false;
+  if (isScreenOffActive(cfg, true, 420, false)) return false;
+  if (isScreenOffActive(cfg, true, 1379, false)) return false;
+
+  // 息屏时 appliedBrightness = 0，区间外恢复自动调光
+  if (resolveAppliedBrightness(cfg, ThemeKind::Dark, false, false, 1000, true) != 0U) return false;
+  if (resolveAppliedBrightness(cfg, ThemeKind::Dark, false, false, 1000, false) != 260U) return false;
+  if (resolveAppliedBrightness(cfg, ThemeKind::Light, false, false, 1000, false) != 900U) return false;
+
+  // 固定亮度模式：区间内息屏为 0，区间外始终使用 dayBrightness
+  cfg.autoBrightness = false;
+  if (resolveAppliedBrightness(cfg, ThemeKind::Dark, false, false, 1000, true) != 0U) return false;
+  if (resolveAppliedBrightness(cfg, ThemeKind::Dark, false, false, 1000, false) != 900U) return false;
+
+  // 试看期间临时亮屏（不息屏），且试看亮度下限仍保持 kMinSafeBrightness
+  if (isScreenOffActive(cfg, true, 1380, true)) return false;
+  if (resolveAppliedBrightness(cfg, ThemeKind::Dark, true, true, 10, true) != kMinSafeBrightness) return false;
+  if (resolveAppliedBrightness(cfg, ThemeKind::Light, true, true, 800, false) != 800U) return false;
+
+  // 试看中跨入 23:00 不提前灭；试看结束仍在 00:10 则灭；跨出至 07:00 则亮
+  if (isScreenOffActive(cfg, true, 1380, true)) return false;
+  if (!isScreenOffActive(cfg, true, 10, false)) return false;
+  if (isScreenOffActive(cfg, true, 420, false)) return false;
+
+  // 开关关闭后同一时刻立即亮屏
+  cfg.screenOffEnabled = false;
+  if (isScreenOffActive(cfg, true, 1380, false)) return false;
+
+  // 同日 13:00-14:00
+  cfg.screenOffEnabled = true;
+  cfg.screenOffStartMinutes = 780;
+  cfg.screenOffEndMinutes = 840;
+  if (isScreenOffActive(cfg, true, 779, false)) return false;
+  if (!isScreenOffActive(cfg, true, 780, false)) return false;
+  if (!isScreenOffActive(cfg, true, 839, false)) return false;
+  if (isScreenOffActive(cfg, true, 840, false)) return false;
+
+  // 原有主题解析和回退规则不受影响
+  if (resolveEffectiveTheme(cfg, false, 600, false, ThemeKind::Light) != ThemeKind::Dark) return false;
+  if (resolveEffectiveTheme(cfg, true, 600, false, ThemeKind::Dark) != ThemeKind::Light) return false;
+  if (resolveEffectiveTheme(cfg, true, 1200, false, ThemeKind::Light) != ThemeKind::Dark) return false;
+  if (resolveEffectiveTheme(cfg, true, 1200, true, ThemeKind::Light) != ThemeKind::Light) return false;
+
+  // 普通亮度下限未被破坏
+  cfg.dayBrightness = 0;
+  if (resolveAppliedBrightness(cfg, ThemeKind::Light, false, false, 1000, false) != kMinSafeBrightness) return false;
+  return true;
+}
+static_assert(checkScreenOffAndBrightness(), "screen-off schedule and brightness rules");
+
+// 单键 uint32_t 编解码与异常数据保护
+constexpr bool checkPackUnpackAndSanitize() {
+  UiConfig cfg{};
+  cfg.appearanceMode = AppearanceMode::Light;
+  cfg.dayBrightness = 777;
+  cfg.screenOffEnabled = true;
+  cfg.screenOffStartMinutes = 1380;
+  cfg.screenOffEndMinutes = 420;
+  const uint32_t packed = packScreenOffSchedule(cfg);
+  // 低 11 位 start，11-21 位 end，22 位 enabled，高位为 0
+  if ((packed & 0x7FFU) != 1380U) return false;
+  if (((packed >> 11) & 0x7FFU) != 420U) return false;
+  if (((packed >> 22) & 0x1U) != 1U) return false;
+  if ((packed >> 23) != 0U) return false;
+
+  UiConfig loaded{};
+  loaded.appearanceMode = AppearanceMode::Light;
+  loaded.dayBrightness = 777;
+  if (!unpackScreenOffSchedule(packed, loaded)) return false;
+  if (!loaded.screenOffEnabled || loaded.screenOffStartMinutes != 1380U || loaded.screenOffEndMinutes != 420U) return false;
+
+  // 保留位异常：禁用并恢复默认时段，不破坏主题与亮度
+  UiConfig badReserved = loaded;
+  if (unpackScreenOffSchedule(packed | (1UL << 23), badReserved)) return false;
+  if (badReserved.screenOffEnabled || badReserved.screenOffStartMinutes != 1380U || badReserved.screenOffEndMinutes != 420U) return false;
+  if (badReserved.appearanceMode != AppearanceMode::Light || badReserved.dayBrightness != 777U) return false;
+
+  // 分钟越界（start=1440）：禁用并恢复默认时段
+  UiConfig badRange = loaded;
+  const uint32_t rawOutOfRange = (1UL << 22) | (420UL << 11) | 1440UL;
+  if (unpackScreenOffSchedule(rawOutOfRange, badRange)) return false;
+  if (badRange.screenOffEnabled || badRange.screenOffStartMinutes != 1380U || badRange.screenOffEndMinutes != 420U) return false;
+
+  // 启用且同刻：禁用并恢复默认时段
+  UiConfig badEqual = loaded;
+  const uint32_t rawEqual = (1UL << 22) | (600UL << 11) | 600UL;
+  if (unpackScreenOffSchedule(rawEqual, badEqual)) return false;
+  if (badEqual.screenOffEnabled || badEqual.screenOffStartMinutes != 1380U || badEqual.screenOffEndMinutes != 420U) return false;
+
+  // 关闭时保留自定义有效时段
+  UiConfig disabledCustom{};
+  disabledCustom.screenOffEnabled = false;
+  disabledCustom.screenOffStartMinutes = 60;
+  disabledCustom.screenOffEndMinutes = 300;
+  UiConfig decodedDisabled{};
+  if (!unpackScreenOffSchedule(packScreenOffSchedule(disabledCustom), decodedDisabled)) return false;
+  if (decodedDisabled.screenOffEnabled || decodedDisabled.screenOffStartMinutes != 60U || decodedDisabled.screenOffEndMinutes != 300U) return false;
+
+  // sanitizeUiConfig 对越界或启用同刻恢复默认
+  UiConfig dirty{};
+  dirty.appearanceMode = AppearanceMode::Dark;
+  dirty.dayBrightness = 666;
+  dirty.screenOffEnabled = true;
+  dirty.screenOffStartMinutes = 500;
+  dirty.screenOffEndMinutes = 500;
+  sanitizeUiConfig(dirty);
+  if (dirty.screenOffEnabled || dirty.screenOffStartMinutes != 1380U || dirty.screenOffEndMinutes != 420U) return false;
+  if (dirty.appearanceMode != AppearanceMode::Dark || dirty.dayBrightness != 666U) return false;
+  return true;
+}
+static_assert(checkPackUnpackAndSanitize(), "off_sched pack/unpack and sanitize invariants");
+'''
+    res = subprocess.run(
+        [str(compiler), '-std=c++14', '-x', 'c++', '-Iinclude', '-fsyntax-only', '-'],
+        input=probe,
+        text=True,
+        encoding='utf-8',
+        capture_output=True,
+        cwd=FIRMWARE_DIR,
+    )
+    assert res.returncode == 0, f'固件 ui_schedule.h 编译期校验失败：\n{res.stderr}'
 
 
-def test_schedule_rules() -> None:
-    # 常规白天区间 07:00–19:00
-    assert resolve_theme('auto', 420, 1140, 'dark', True, 419) == 'dark'
-    assert resolve_theme('auto', 420, 1140, 'dark', True, 420) == 'light'
-    assert resolve_theme('auto', 420, 1140, 'dark', True, 1139) == 'light'
-    assert resolve_theme('auto', 420, 1140, 'dark', True, 1140) == 'dark'
-    # 跨午夜区间 22:00–06:00 为浅色
-    assert resolve_theme('auto', 1320, 360, 'dark', True, 1319) == 'dark'
-    assert resolve_theme('auto', 1320, 360, 'dark', True, 1320) == 'light'
-    assert resolve_theme('auto', 1320, 360, 'dark', True, 0) == 'light'
-    assert resolve_theme('auto', 1320, 360, 'dark', True, 359) == 'light'
-    assert resolve_theme('auto', 1320, 360, 'dark', True, 360) == 'dark'
-    # 未校时与起止相同兜底
-    assert resolve_theme('auto', 420, 1140, 'dark', False, 600) == 'dark'
-    assert resolve_theme('auto', 420, 1140, 'light', False, 1200) == 'light'
-    assert resolve_theme('auto', 600, 600, 'light', True, 600) == 'light'
-    # 固定模式与预览覆盖
-    assert resolve_theme('light', 420, 1140, 'dark', True, 1300) == 'light'
-    assert resolve_theme('dark', 420, 1140, 'light', True, 600) == 'dark'
-    assert resolve_theme('dark', 420, 1140, 'dark', True, 600, preview_active=True, preview_theme='light') == 'light'
-    # 亮度钳制
-    assert resolve_brightness(True, 0, 10, 'light') == 40
-    assert resolve_brightness(True, 1000, 260, 'dark') == 260
-    assert resolve_brightness(False, 800, 200, 'dark') == 800
-    assert resolve_brightness(True, 9999, 200, 'light') == 1023
+def test_firmware_storage_and_server_invariants() -> None:
+    """检查 NVS 单键写入校验、保存失败不改内存、接口容量与 1000 行拆分约束。"""
+    store = (FIRMWARE_DIR / 'src' / 'ui' / 'ui_config_store.cpp').read_text(encoding='utf-8')
+    assert 'clock_v2_ui' in store
+    assert '"off_sched"' in store, 'NVS 必须使用单键 off_sched 保存息屏调度'
+    assert 'isKey("off_sched")' in store, '缺键升级必须先检查 isKey("off_sched") 以保持默认值'
+    assert 'packScreenOffSchedule' in store and 'unpackScreenOffSchedule' in store
+    # 保存必须校验写入返回值，并把 off_sched 放在最后写入
+    save_body = store.split('bool UiConfigStore::save(', 1)[1]
+    assert 'putUInt("off_sched"' in save_body or 'putULong("off_sched"' in save_body
+    assert save_body.index('putBool("use_24h"') < save_body.index('"off_sched"'), 'off_sched 须在原有配置项之后最后写入'
+    assert 'return false;' in save_body and 'ok' in save_body
+
+    mgr = (FIRMWARE_DIR / 'src' / 'ui' / 'ui_manager.cpp').read_text(encoding='utf-8')
+    update_body = mgr.split('bool UiManager::updateConfig(', 1)[1].split('\n}', 1)[0]
+    assert 'if (!store_.save(sanitized))' in update_body, '保存失败不得改内存配置'
+    assert update_body.index('store_.save(sanitized)') < update_body.index('config_ = sanitized;'), '须在保存成功后才更新内存配置'
+    runtime_body = mgr.split('UiRuntimeState UiManager::runtime()', 1)[1].split('\n}', 1)[0]
+    assert 'state.screenOff = isScreenOffActive(' in runtime_body
+    assert 'renderer_.render(' in mgr.split('void UiManager::tick(', 1)[1].split('\n}', 1)[0]
+
+    server_main = (FIRMWARE_DIR / 'src' / 'web_server.cpp').read_text(encoding='utf-8')
+    server_ui_path = FIRMWARE_DIR / 'src' / 'web_server_ui.cpp'
+    assert len(server_main.splitlines()) <= 1000, f'web_server.cpp 超过 1000 行：{len(server_main.splitlines())}'
+    assert server_ui_path.is_file(), 'UI 接口成员函数应拆至 firmware/src/web_server_ui.cpp'
+    server_ui = server_ui_path.read_text(encoding='utf-8')
+    assert len(server_ui.splitlines()) <= 1000, f'web_server_ui.cpp 超过 1000 行：{len(server_ui.splitlines())}'
+
+    assert 'StaticJsonDocument<768>' in server_ui, 'POST /api/ui/config 解析容量须为 768 字节'
+    assert 'JSON_OBJECT_SIZE(2) + JSON_OBJECT_SIZE(12) + JSON_OBJECT_SIZE(7)' in server_ui
+    assert 'overflowed()' in server_ui
+    assert 'invalid_screen_off_schedule' in server_ui
+    assert 'ui_save_failed' in server_ui
+    assert '500' in server_ui
+    for field in ('"screenOffEnabled"', '"screenOffStartMinutes"', '"screenOffEndMinutes"', '"screenOff"'):
+        assert field in server_ui, f'缺少字段 {field}'
+
+
+def test_web_screen_off_suite() -> None:
+    """运行前端 Node 可执行测试：纯函数边界、API 校验与 Vue 组件交互。"""
+    subprocess.run(['node', '--test', 'tests/ui_screen_off.cjs'], cwd=ROOT, check=True)
 
 
 def test_layout_geometry() -> None:
@@ -106,7 +302,9 @@ def test_period_labels() -> None:
 
 
 if __name__ == '__main__':
-    test_schedule_rules()
+    test_firmware_schedule_cpp_constexpr()
+    test_firmware_storage_and_server_invariants()
+    test_web_screen_off_suite()
     test_period_labels()
     test_layout_geometry()
 

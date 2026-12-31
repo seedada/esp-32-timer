@@ -63,7 +63,7 @@ import type {
   UiConfig,
   UiRuntimeState,
 } from './types/ui';
-import { resolveAppliedBrightness, resolveEffectiveTheme } from './utils/appearance';
+import { isScreenOffActive, resolveAppliedBrightness, resolveEffectiveTheme } from './utils/appearance';
 
 const activeTab = ref<AdminTabId>('overview');
 const systemInfo = ref<SystemInfo | null>(null);
@@ -104,6 +104,11 @@ let weatherPollTimer: number | null = null;
 let weatherPollLeft = 0;
 let buzzerPollTimer: number | null = null;
 const liveUptimeOffset = ref(0);
+// 设备分钟按每秒计时独立推进，仅在新响应到达时校正，避免混入浏览器本地时区。
+const deviceClockBaseMinutes = ref(0);
+const deviceClockOffsetSec = ref(0);
+const deviceClockSynced = ref(false);
+let uiMutationSeq = 0;
 // 单次超时可能只是设备繁忙，连续两次失败才把上次读数标为过期。
 const missedPolls = ref(0);
 const offline = computed(() => missedPolls.value >= 2);
@@ -114,15 +119,27 @@ const isDirty = computed(
   () => JSON.stringify(draftConfig.value) !== JSON.stringify(savedConfig.value),
 );
 
+function applyRuntimeSnapshot(rt: UiRuntimeState | null | undefined) {
+  if (!rt) return;
+  runtime.value = { ...rt };
+  deviceClockSynced.value = Boolean(rt.timeSynced);
+  if (typeof rt.currentMinutes === 'number' && Number.isFinite(rt.currentMinutes)) {
+    deviceClockBaseMinutes.value = Math.max(0, Math.min(1439, Math.floor(rt.currentMinutes)));
+    deviceClockOffsetSec.value = 0;
+  }
+}
+
+const deviceMinutes = computed(
+  () => (deviceClockBaseMinutes.value + Math.floor(deviceClockOffsetSec.value / 60)) % 1440,
+);
+
 const effectiveTimeSynced = computed(() =>
-  scenario.value.enabled
-    ? scenario.value.timeSynced
-    : Boolean(networkStatus.value?.timeSynced || runtime.value?.timeSynced),
+  scenario.value.enabled ? scenario.value.timeSynced : deviceClockSynced.value,
 );
 
 const effectiveMinutes = computed(() => {
   if (scenario.value.enabled) return scenario.value.minutes;
-  return runtime.value?.currentMinutes ?? 0;
+  return deviceMinutes.value;
 });
 
 const activeConfigForPreview = computed(() =>
@@ -139,12 +156,22 @@ const effectiveTheme = computed<ThemeKind>(() =>
   ),
 );
 
+const effectiveScreenOff = computed(() =>
+  isScreenOffActive(
+    activeConfigForPreview.value,
+    effectiveTimeSynced.value,
+    effectiveMinutes.value,
+    Boolean(runtime.value?.previewActive),
+  ),
+);
+
 const appliedBrightness = computed(() =>
   resolveAppliedBrightness(
     activeConfigForPreview.value,
     effectiveTheme.value,
     Boolean(runtime.value?.previewActive),
     runtime.value?.previewActive ? runtime.value.appliedBrightness : null,
+    effectiveScreenOff.value,
   ),
 );
 
@@ -255,15 +282,36 @@ function setFeedback(text: string, isErr = false) {
   feedbackError.value = isErr;
 }
 
+async function refreshUiState() {
+  if (!systemInfo.value || busy.value || otaUploading || isMock.value) return;
+  const seq = uiMutationSeq;
+  const wasDirty = isDirty.value;
+  try {
+    const uiRes = await loadUiConfig();
+    // 期间已有更新的保存或试看操作时丢弃迟到响应；替换前判断当前是否脏，避免外部变更把干净草稿误判为脏。
+    if (seq !== uiMutationSeq || busy.value || otaUploading) return;
+    const dirtyNow = isDirty.value;
+    savedConfig.value = { ...uiRes.data.config };
+    applyRuntimeSnapshot(uiRes.data.runtime);
+    if (!wasDirty && !dirtyNow) {
+      draftConfig.value = { ...uiRes.data.config };
+    }
+  } catch {
+    // 周期校时失败保留现有快照
+  }
+}
+
 async function handleSaveConfig() {
   if (appearanceLocked.value) return;
+  const seq = ++uiMutationSeq;
   busy.value = true;
   setFeedback('');
   try {
     const res = await saveUiConfig({ ...draftConfig.value }, isMock.value);
+    if (seq !== uiMutationSeq) return;
     savedConfig.value = { ...res.data.config };
     draftConfig.value = { ...res.data.config };
-    runtime.value = res.data.runtime;
+    applyRuntimeSnapshot(res.data.runtime);
     setFeedback(isMock.value ? '已更新模拟预览配置' : '已保存并同步到时钟屏幕');
   } catch (err) {
     setFeedback(err instanceof Error ? err.message : '保存失败', true);
@@ -274,26 +322,43 @@ async function handleSaveConfig() {
 
 async function handleQuickMode(mode: AppearanceMode) {
   if (appearanceLocked.value) return;
-  const next = { ...savedConfig.value, appearanceMode: mode };
-  draftConfig.value = next;
-  await handleSaveConfig();
+  const wasDirty = isDirty.value;
+  const seq = ++uiMutationSeq;
+  busy.value = true;
+  setFeedback('');
+  try {
+    const res = await saveUiConfig({ ...savedConfig.value, appearanceMode: mode }, isMock.value);
+    if (seq !== uiMutationSeq) return;
+    savedConfig.value = { ...res.data.config };
+    applyRuntimeSnapshot(res.data.runtime);
+    draftConfig.value = wasDirty
+      ? { ...draftConfig.value, appearanceMode: res.data.config.appearanceMode }
+      : { ...res.data.config };
+    setFeedback(isMock.value ? '已更新模拟预览配置' : '已保存并同步到时钟屏幕');
+  } catch (err) {
+    setFeedback(err instanceof Error ? err.message : '保存失败', true);
+  } finally {
+    busy.value = false;
+  }
 }
 
 async function handleDevicePreview(theme: ThemeKind | null) {
   if (appearanceLocked.value) return;
+  const seq = ++uiMutationSeq;
   busy.value = true;
   setFeedback('');
   try {
-    // 预览目标主题时必须按目标主题计算昼/夜亮度，避免沿用切换前的旧亮度
+    // 试看须发送正常目标亮度而非息屏 0，确保时段内可临时点亮屏幕。
     const targetBrightness =
       theme === null
         ? null
-        : resolveAppliedBrightness(activeConfigForPreview.value, theme, false, null);
+        : resolveAppliedBrightness(activeConfigForPreview.value, theme, false, null, false);
     const res = await sendUiPreview(
       { theme, brightness: targetBrightness, durationSeconds: 30 },
       isMock.value,
     );
-    runtime.value = res.data.runtime;
+    if (seq !== uiMutationSeq) return;
+    applyRuntimeSnapshot(res.data.runtime);
     setFeedback(
       theme === null
         ? '已退出临时预览'
@@ -664,7 +729,7 @@ async function loadDashboard() {
   const uiRes = await loadUiConfig();
   savedConfig.value = { ...uiRes.data.config };
   draftConfig.value = { ...uiRes.data.config };
-  runtime.value = uiRes.data.runtime;
+  applyRuntimeSnapshot(uiRes.data.runtime);
   isMock.value = infoRes.isMock || uiRes.isMock;
   systemInfo.value = infoRes.data;
   await loadMissingSettings();
@@ -686,7 +751,11 @@ async function loadMissingSettings(reconnected = false) {
   if ((!net || reconnected) && !otaUploading) {
     try {
       const data = await loadNetworkStatus();
-      if (!busy.value && net === networkStatus.value) networkStatus.value = data;
+      if (!busy.value && net === networkStatus.value) {
+        networkStatus.value = data;
+        // 网络状态已校时但外观运行态仍未校时，立即补读一次以取得真实分钟，避免停留在 00:00。
+        if (data.timeSynced && !deviceClockSynced.value) void refreshUiState();
+      }
       networkError.value = '';
     } catch (err) {
       networkError.value = err instanceof Error ? err.message : '网络状态读取失败';
@@ -715,11 +784,19 @@ onMounted(async () => {
   // 重连计时不能依赖已冻结的运行时间。初始化失败时不受当前标签页限制。
   let seconds = 0;
   tickTimer = window.setInterval(() => {
-    if (systemInfo.value && !offline.value) liveUptimeOffset.value += 1;
+    if (systemInfo.value && !offline.value) {
+      liveUptimeOffset.value += 1;
+      if (deviceClockSynced.value) {
+        deviceClockOffsetSec.value += 1;
+      }
+    }
     if (otaUploading) return;
     if (++seconds % 3 === 0 && !document.hidden && !busy.value && !scanning.value) {
       const waiting = readingSystem || !systemInfo.value || missedPolls.value > 0;
       if (!isMock.value) void refreshSystemInfoOnly();
+      if (!waiting && !isMock.value && seconds % 60 === 0) {
+        void refreshUiState();
+      }
       // 历史页常驻时只读设备天气缓存，不触发上游刷新，也不与保存后的轮询竞争。
       if (!waiting && activeTab.value === 'history' && !isMock.value && seconds % 60 === 0 && !weatherPollLeft) {
         void loadWeatherConfig().then(data => { if (activeTab.value === 'history') weatherData.value = data; })
@@ -800,6 +877,7 @@ onUnmounted(() => {
       :config="savedConfig"
       :runtime="runtime"
       :applied-brightness="appliedBrightness"
+      :screen-off="effectiveScreenOff"
       :busy="appearanceLocked"
       :offline="offline"
       :demo="isMock"
@@ -817,6 +895,7 @@ onUnmounted(() => {
       :preview-data="previewData"
       :runtime="runtime"
       :applied-brightness="appliedBrightness"
+      :screen-off="effectiveScreenOff"
       :feedback-text="feedbackText"
       :feedback-error="feedbackError"
       @save="handleSaveConfig"

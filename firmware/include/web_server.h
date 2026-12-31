@@ -67,7 +67,7 @@ class ClockWebServer {
   void handleUpdateAlarmConfig();
 
   void sendEmbeddedAsset(const char* route);
-  String buildUiStateJson() const;
+  bool buildUiStateJson(String& out) const;
   String buildWeatherStateJson() const;
   String buildHistoryStatusJson(const char* extraError = nullptr) const;
   String buildOtaStatusJson(const char* extraError = nullptr) const;

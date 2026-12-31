@@ -30,6 +30,10 @@ bool UiConfigStore::load(UiConfig& out) const {
   out.nightBrightness = prefs.getUShort("night_bl", out.nightBrightness);
   out.showSeconds = prefs.getBool("show_sec", out.showSeconds);
   out.use24Hour = prefs.getBool("use_24h", out.use24Hour);
+  if (prefs.isKey("off_sched")) {
+    // 保留位异常、越界或启用同刻时仅重置息屏项，不破坏已有主题与亮度。
+    unpackScreenOffSchedule(prefs.getUInt("off_sched", 0UL), out);
+  }
   prefs.end();
 
   sanitizeUiConfig(out);
@@ -44,17 +48,21 @@ bool UiConfigStore::save(const UiConfig& rawCfg) const {
   if (!prefs.begin(kNvsNamespace, false)) {
     return false;
   }
-  prefs.putUChar("mode", static_cast<uint8_t>(cfg.appearanceMode));
-  prefs.putUShort("light_min", cfg.lightStartMinutes);
-  prefs.putUShort("dark_min", cfg.darkStartMinutes);
-  prefs.putUChar("fallback", static_cast<uint8_t>(cfg.fallbackTheme));
-  prefs.putBool("auto_bl", cfg.autoBrightness);
-  prefs.putUShort("day_bl", cfg.dayBrightness);
-  prefs.putUShort("night_bl", cfg.nightBrightness);
-  prefs.putBool("show_sec", cfg.showSeconds);
-  prefs.putBool("use_24h", cfg.use24Hour);
+  // 先校验原有各项写入返回值，最后写入单键 off_sched，避免中途失败留下半截状态。
+  bool ok = prefs.putUChar("mode", static_cast<uint8_t>(cfg.appearanceMode)) == sizeof(uint8_t) &&
+            prefs.putUShort("light_min", cfg.lightStartMinutes) == sizeof(uint16_t) &&
+            prefs.putUShort("dark_min", cfg.darkStartMinutes) == sizeof(uint16_t) &&
+            prefs.putUChar("fallback", static_cast<uint8_t>(cfg.fallbackTheme)) == sizeof(uint8_t) &&
+            prefs.putBool("auto_bl", cfg.autoBrightness) == sizeof(bool) &&
+            prefs.putUShort("day_bl", cfg.dayBrightness) == sizeof(uint16_t) &&
+            prefs.putUShort("night_bl", cfg.nightBrightness) == sizeof(uint16_t) &&
+            prefs.putBool("show_sec", cfg.showSeconds) == sizeof(bool) &&
+            prefs.putBool("use_24h", cfg.use24Hour) == sizeof(bool);
+  if (ok) {
+    ok = prefs.putUInt("off_sched", packScreenOffSchedule(cfg)) == sizeof(uint32_t);
+  }
   prefs.end();
-  return true;
+  return ok;
 }
 
 }  // namespace ui
